@@ -516,6 +516,21 @@ function sidOfWorktree(dir) {
   const rel = path.relative(WT_TREES, dir).split(path.sep);
   return (rel.length === 2 && rel[0] && !rel[0].startsWith('..')) ? sidOf(rel[0], rel[1]) : null;
 }
+// What the reviewer must do with the reviews already on the PR. Shared by the first
+// prompt and the repeat-round hand-off, because other reviewers keep commenting between
+// rounds.
+function existingReviewsLines(number, repoFull) {
+  const [owner, name] = repoFull.split('/');
+  return [
+    `EXISTING REVIEWS: other reviewers (people, Copilot, bots) may already have commented. Before you write findings, read every review thread on the PR, including resolved and outdated ones:`,
+    `  gh api graphql -f query='query{repository(owner:"${owner}",name:"${name}"){pullRequest(number:${number}){reviews(first:50){nodes{author{login} state body}} reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:20){nodes{author{login} body}}}}}}}'`,
+    `Then, for each of your findings (and Codex's):`,
+    `- Already raised in a thread (same problem, roughly the same place): do NOT anchor a new comment. If you agree and it is still open, list it in the review body as "Agree with @<author> at <path>:<line>" with at most one sentence you add. If you disagree with an existing comment, say so in the body with your reason.`,
+    `- Raised and resolved, but the code still has the problem: anchor it, and say it was resolved earlier and why it still applies.`,
+    `- Not raised by anyone: anchor it as usual.`,
+    `In the review body, give the count: N new inline findings, M already raised by others.`,
+  ];
+}
 function reviewPrompt(pr, repoFull, since, baseRef) {
   return [
     `You have been asked to review GitHub pull request #${pr.number} in ${repoFull}: "${pr.title}".`,
@@ -529,6 +544,10 @@ function reviewPrompt(pr, repoFull, since, baseRef) {
     `You are on the PR branch in this worktree. Do a thorough, independent review:`,
     `- Read the PR: gh pr view ${pr.number} --repo ${repoFull} --comments  and  gh pr diff ${pr.number} --repo ${repoFull}`,
     `- Judge correctness, tests, scope and the repo's conventions.`,
+    // Several reviewers on one PR (people, Copilot, other bots) kept getting the same
+    // finding anchored twice. `gh pr view --comments` shows review bodies but not the
+    // line-anchored threads, which is where the findings are -- so read those explicitly.
+    ...existingReviewsLines(pr.number, repoFull),
     // `codex review` is a first-class subcommand. Codex stopped serving MCP, and the
     // stale registration meant every review fell back to cold `codex exec` starts —
     // 42 of them on one session, measured 2026-09-17 — while still producing a
@@ -599,7 +618,7 @@ async function pollReviewRequests() {
       if (ownerSid) {
         seen[ledgerKey] = { ...prev, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
         if (since) {
-          handOff(ownerSid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}`);
+          handOff(ownerSid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
           console.log(`[pr-review] ${ledgerKey}: new commits since ${since.slice(0, 8)} — handed to ${ownerSid} (round ${round})`);
         } else {
           console.log(`[pr-review] skip ${ledgerKey} (session already exists)`);
@@ -616,7 +635,7 @@ async function pollReviewRequests() {
       if (holder) {
         seen[ledgerKey] = { ...prev, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
         const hsid = since ? sidOfWorktree(holder) : null;
-        if (hsid) handOff(hsid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}`);
+        if (hsid) handOff(hsid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
         console.log(since
           ? `[pr-review] ${ledgerKey}: new commits since ${since.slice(0, 8)} — handed to ${hsid || holder} (round ${round})`
           : `[pr-review] skip ${ledgerKey} (branch ${headRef} already checked out in ${holder})`);
