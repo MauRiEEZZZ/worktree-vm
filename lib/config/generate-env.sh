@@ -74,6 +74,7 @@ if [ -f "$CONFIG_FILE" ]; then
       hooks.dir)              HOOKS_DIR="$(expand_home "$val")" ;;
       stacks.[0-9]*)          STACKS="${STACKS:+$STACKS }$val" ;;
       stack_options.dotnet_version) DOTNET_VERSION="$val" ;;
+      stack_options.dotnet_version.[0-9]*) DOTNET_VERSION="${DOTNET_VERSION:+$DOTNET_VERSION }$val" ;;
       stack_options.dapr_version)   DAPR_VERSION="$val" ;;
       stack_options.playwright_browsers.[0-9]*) PLAYWRIGHT_BROWSERS="${PLAYWRIGHT_BROWSERS:+$PLAYWRIGHT_BROWSERS }$val" ;;
       stack_options.playwright_version) PLAYWRIGHT_VERSION="$val" ;;
