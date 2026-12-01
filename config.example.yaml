@@ -146,8 +146,11 @@ stack_options:
   dapr_version: ""
 
   # Exact .NET SDK version for the dotnet stack (e.g. 10.0.301) — pin it when a
-  # project's global.json demands a specific band. Empty = the latest LTS
-  # channel. The WT_DOTNET_VERSION environment variable overrides this.
+  # project's global.json demands a specific band. A list (e.g. [10.0.401,
+  # 11.0.100]) installs each SDK side by side in one DOTNET_ROOT, so every
+  # worktree's global.json picks its own — for when branches straddle a major.
+  # Empty = the latest LTS channel. The WT_DOTNET_VERSION environment variable
+  # (space- or comma-separated) overrides this.
   dotnet_version: ""
   # Browsers for the playwright stack (headless-only; see the stack script).
   # Firefox is deliberately included by default — it is the browser the
