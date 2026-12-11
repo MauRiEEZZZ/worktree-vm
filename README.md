@@ -108,6 +108,7 @@ launches of the playwright stack.
 - [Install on Windows (WSL2)](docs/install-windows-wsl.md) — full from-bare-Windows onboarding
 - [Config reference](docs/config-reference.md) — every key of `~/.config/wt/config.yaml`
 - [Hooks](docs/hooks.md) — how a private overlay plugs in
+- [Design note: sessions of any vendor, addressable, in teams](docs/design/agent-interop.md) — where the dashboard and the session channel are headed; nothing in it is built yet
 - [skills/](skills/) — Claude Code skills: `guided-install` (an agent performs the install for
   you — see below), `dev-sessions` (orchestrate sessions from your main Claude, with
   LOCAL/SSH/WSL transports) and `self-review` (a session requests its own independent review)
