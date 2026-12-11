@@ -18,7 +18,7 @@ test('an invalid DEPLOY_RE must not take the dashboard down', async () => {
   const home = mkdtempSync(join(tmpdir(), 'wt-test-js.'));
   const port = 20000 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], {
-    env: { ...process.env, HOME: home, PORT: String(port), PR_REVIEW_WATCH: '0', DEPLOY_RE: '[unclosed' },
+    env: { ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PORT: String(port), PR_REVIEW_WATCH: '0', DEPLOY_RE: '[unclosed' },
   });
   let out = '', err = '';
   child.stdout.on('data', d => out += d);

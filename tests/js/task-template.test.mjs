@@ -36,8 +36,8 @@ function fakeHome() {
 async function createWithTemplate(template) {
   const { home, bin } = fakeHome();
   const port = 20000 + Math.floor(Math.random() * 10000);
-  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, PORT: String(port), PR_REVIEW_WATCH: '0' };
-  if (template !== null) env.TASK_TEMPLATE = template;
+  const env = { ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PATH: `${bin}:${process.env.PATH}`, PORT: String(port), PR_REVIEW_WATCH: '0' };
+  if (template !== null) env.TASK_TEMPLATE = template; else delete env.TASK_TEMPLATE;   // never the operator's own
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], { env });
   let out = '', err = '';
   child.stdout.on('data', d => out += d);
