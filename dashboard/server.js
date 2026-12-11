@@ -997,11 +997,13 @@ const server = http.createServer(async (req, res) => {
     send(res, 404, { error: 'not found' });
   } catch (e) { send(res, 500, { error: String(e && e.message || e) }); }
 });
-server.listen(PORT, '127.0.0.1', () => console.log(`wt-dashboard on http://127.0.0.1:${PORT}`));
+// PORT=0 lets the OS pick a free port (tests do); the log line carries the one actually bound.
+server.listen(PORT, '127.0.0.1', () => console.log(`wt-dashboard on http://127.0.0.1:${server.address().port}`));
 if (PR_REVIEW_WATCH && PR_REVIEW_OWNER) {
   console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, owner ${PR_REVIEW_OWNER}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
-  pollReviewRequests();
-  setInterval(pollReviewRequests, PR_REVIEW_POLL_MS);
+  const tick = () => pollReviewRequests().finally(() => console.log('[pr-review] poll done'));
+  tick();
+  setInterval(tick, PR_REVIEW_POLL_MS);
 } else if (PR_REVIEW_WATCH) {
   console.log('wt-dashboard PR-review watcher: off (set github.review_owner in the config to enable)');
 }

@@ -58,9 +58,78 @@ t_use_stubs() {  # copy named stubs from tests/stubs into the test PATH
 ttmux() { "$T_STUBS/tmux" "$@"; }   # explicit: tmux on the test-private socket
 t_sandbox_home() { HOME="$T_HOME"; export HOME; }
 
+# ---- dashboard watcher harness ------------------------------------------------------
+# Runs dashboard/server.js in the sandbox HOME with a scripted gh, so a test can
+# drive the PR-review watcher and read what it decided. Nothing is really created:
+# `wt-new` is a shell function in the sandbox ~/.bashrc (the server runs it through
+# `bash -ic`) that only appends its arguments to $T_HOME/wt-new.calls.
+# The server binds PORT=0 (the OS picks a free port) and logs the port it got, so
+# several servers can run side by side and there is no fixed port to collide on.
+#
+#   t_dash_home "demo example-org/demo-repo" ...   registry lines for wt-repos
+#   t_gh_search '<json array>'                     what `gh search prs` returns
+#   t_gh_pr 42 feat/x <sha> [main]                 what `gh pr view 42` returns
+#   NAME=value t_dash_poll                         start, wait for one poll, stop; log in $T_DASH_LOG
+#   t_dash_start / t_dash_wait_poll [n] / t_dash_stop   the same in steps (port in $T_DASH_PORT)
+T_GH_DIR="$T_TMP/gh"; T_DASH_LOG="$T_TMP/dash.log"; T_GH_CALLS="$T_TMP/gh.calls"
+export T_GH_DIR T_GH_CALLS
+t_dash_home() {
+  mkdir -p "$T_HOME"
+  local l body=""
+  for l in "$@"; do body="$body echo '$l';"; done
+  printf 'wt-repos() {%s }\nwt-new() { printf "%%s\\n" "$*" >> "$HOME/wt-new.calls"; }\n' "$body" > "$T_HOME/.bashrc"
+  mkdir -p "$T_GH_DIR"
+  cat > "$T_STUBS/gh" <<'GHEOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T_GH_CALLS"
+d="$T_GH_DIR"
+case "$1 $2" in
+  "search prs") cat "$d/search.json" 2>/dev/null || echo '[]' ;;
+  "pr view")
+    n="$3"
+    case "$*" in
+      *baseRefName*|*headRefOid*) cat "$d/pr-$n.json" 2>/dev/null || echo '{}' ;;
+      *headRefName*)              sed -n 's/.*"headRefName":"\([^"]*\)".*/\1/p' "$d/pr-$n.json" 2>/dev/null ;;
+      *)                          echo 'A pull request title' ;;
+    esac ;;
+  "api graphql")
+    if [ -f "$d/graphql.rc" ]; then echo 'graphql failed' >&2; exit "$(cat "$d/graphql.rc")"; fi
+    cat "$d/graphql.json" 2>/dev/null || echo '{}' ;;
+  *) echo '[]' ;;
+esac
+GHEOF
+  chmod +x "$T_STUBS/gh"
+}
+t_gh_search() { mkdir -p "$T_GH_DIR"; printf '%s\n' "$1" > "$T_GH_DIR/search.json"; }
+t_gh_pr() { mkdir -p "$T_GH_DIR"; printf '{"headRefName":"%s","headRefOid":"%s","baseRefName":"%s"}\n' "$2" "$3" "${4:-main}" > "$T_GH_DIR/pr-$1.json"; }
+t_dash_start() {
+  : > "$T_DASH_LOG"
+  PORT=0 WT_SESSIONS_DIR="$T_HOME/.wt-sessions" PR_REVIEW_POLL_MS=3600000 DIGEST=0 node "$T_REPO/dashboard/server.js" >> "$T_DASH_LOG" 2>&1 &
+  T_DASH_PID=$!
+  local i
+  for i in $(seq 1 100); do
+    T_DASH_PORT="$(sed -n 's#.*wt-dashboard on http://127.0.0.1:\([0-9]*\).*#\1#p' "$T_DASH_LOG" | head -1)"
+    [ -n "$T_DASH_PORT" ] && return 0
+    sleep 0.1
+  done
+  t_fail "dashboard did not start: $(cat "$T_DASH_LOG")"; return 1
+}
+t_dash_wait_poll() {   # wait until the Nth poll (default 1) has finished
+  local n="${1:-1}" i
+  for i in $(seq 1 200); do
+    [ "$(grep -c '\[pr-review\] poll done' "$T_DASH_LOG")" -ge "$n" ] && return 0
+    sleep 0.1
+  done
+  t_fail "poll $n did not finish: $(cat "$T_DASH_LOG")"; return 1
+}
+t_dash_stop() { [ -n "${T_DASH_PID:-}" ] && { kill "$T_DASH_PID" 2>/dev/null; wait "$T_DASH_PID" 2>/dev/null; }; T_DASH_PID=""; return 0; }
+t_dash_poll() { t_dash_start && t_dash_wait_poll; t_dash_stop; }
+t_wt_new_calls() { cat "$T_HOME/wt-new.calls" 2>/dev/null || true; }
+
 # ---- cleanup ---------------------------------------------------------------------
 t_cleanup() {
   local s
+  [ -n "${T_DASH_PID:-}" ] && kill "$T_DASH_PID" 2>/dev/null
   # kill ONLY sessions on the private test socket, by exact name; never kill-server
   # (the private server exits by itself once its last session is gone)
   for s in $(env -u TMUX "$T_REAL_TMUX" -L "$T_SOCK" list-sessions -F '#{session_name}' 2>/dev/null); do
