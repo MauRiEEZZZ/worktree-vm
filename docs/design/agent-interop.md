@@ -1,4 +1,4 @@
-# Idea: sessions of any vendor, addressable, in teams
+# Design note: sessions of any vendor, addressable, in teams
 
 Today a session is reachable only if its vendor happens to offer a channel. One does;
 the others are driven by typing into a terminal. This describes making every session
@@ -9,8 +9,7 @@ Nothing here is started. The first step at the bottom is deliberately independen
 every protocol choice above it.
 
 This is a design note, not documentation of how things are: the other files in `docs/`
-describe the present. Related issues: #12 (the dashboard), #13 (the event stream), #18, #19
-and #20.
+describe the present. Related issues: #12 (the dashboard), #13 (the event stream), #18 and #19.
 
 ## Decided (2026-12-11)
 
@@ -44,15 +43,15 @@ and `/plugin`. Licence Apache-2.0.
 `cross-spawn`, `@openai/codex`, `vscode-jsonrpc` and `@agentclientprotocol/sdk`, all but the
 last as caret ranges, the last as a tilde range. Licence Apache-2.0.
 
+**P4 — Not looked up.** Whether either bridge makes network calls of its own, and whether a
+Claude session started in stream-json mode can still carry Remote Control.
+
 **P5 — The reference implementation.** "The reference implementation" here and in part 6
 is an open-source desktop supervisor for agent sessions (MIT), read at one tagged release on
 2026-10-13. Its Claude adapter was 2,476 lines at that tag, counted again on 2026-12-11.
 The comparison of 2026-10-13 is not recorded apart from what this note took from it; the
-three routes named in D2 are its summary, restated there in full. Name and commit are in the
-maintainer's notes.
-
-**P4 — Not looked up.** Whether either bridge makes network calls of its own, and whether a
-Claude session started in stream-json mode can still carry Remote Control.
+three routes named in D2 are its summary, restated there in full. Its name and commit are
+deliberately not recorded here.
 
 ### The decisions
 
@@ -97,7 +96,8 @@ pane, the attach route goes. This closes open question 1.
 
 ## What is true today (2026-10-15)
 
-Observations only; the reading of them is in the next section.
+Observations only; the reading of them is in the next section. File and line numbers are
+those of commit ab5c69d, the head of `main` on that date; they have moved since.
 
 **O1 — The dashboard is 1,369 lines**: `dashboard/server.js` 903 and
 `dashboard/public/index.html` 466, the latter with its CSS and JavaScript inline. No build
@@ -170,13 +170,12 @@ nothing. `session/resume` restores the context without replaying at all. Both ar
 capabilities the agent declares.
 
 **O14 — What needs node in the guest, measured 2026-10-15.** One product repository used
-with this core is an npm workspaces monorepo (`engines: node >=18`, `packageManager: npm@11.1.0`,
-TypeScript, six `package.json` files, no `.sln` or `.csproj`). The dashboard is a node
-program. `codex` resolves to `codex.js`, a node launcher that spawns a native binary shipped
-in the same package at `@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl`; on
-macOS the same version is a Homebrew cask and a native executable that runs with no node
-present at all. `claude` resolves to `claude.exe`, a native ELF aarch64 binary for which npm
-is only the delivery route.
+with this core needs node to build. The dashboard is a node program. `codex` resolves to
+`codex.js`, a node launcher that spawns a native binary shipped in the same package at
+`@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl`; on macOS the same version is
+a Homebrew cask and a native executable that runs with no node present at all. `claude`
+resolves to `claude.exe`, a native ELF aarch64 binary for which npm is only the delivery
+route.
 
 **O15 — The dashboard carries no dependencies, measured 2026-10-15.**
 `dashboard/public/index.html` is one self-contained file: no `package.json`, no bundler
@@ -197,9 +196,11 @@ a session and anything on the shared disk.
 `_wt_seed_perms` (`lib/wt/perms.sh:51`) writes `<worktree>/.claude/settings.local.json` and
 adds it to the repository's `info/exclude` so it never dirties the worktree — but it returns
 at line 22 without writing anything when a session has no `auto`, no `deny-post` and no extra
-read directories. Separately, the overlay's post-provision step merges the host's
-`~/.claude/settings.json` over the guest's with `Object.assign({}, vm, host)`: a shallow
-merge in which a host key replaces the guest's value wholesale.
+read directories. Separately, a downstream overlay's post-provision hook may merge the host's
+`~/.claude/settings.json` over the guest's (`hooks/examples/post-provision.sh` names that as
+something a hook can do); the one observed does it with `Object.assign({}, vm, host)`, a
+shallow merge in which a host key replaces the guest's value wholesale. That code is not in
+this repository.
 
 ## What follows from it
 
@@ -336,7 +337,7 @@ file*. A policy checked against a `sender` field that the sender itself wrote is
   ids rather than per-button handlers.
 
 **The composer is a write path and belongs behind the guard.** Sending a message from a card
-is a browser-to-session write, the same class the request guard in the core now covers: it
+is a browser-to-session write, the same class the request guard now covers (#15): it
 takes the Host, Origin and Content-Type checks like any other mutating endpoint. The person
 is the board's owner rather than a team member, so the delivery policy of part 5 does not gate
 them — but the engine still stamps the sender as *the person* rather than as a session, so a
@@ -414,8 +415,8 @@ through the terminal. Both rest on A5 and A6 under *Read elsewhere* below.
   `Stop` hook (O12) then delivers the steer at the end of the turn, which is also where
   vendors without hooks get it. This is the delivery path for a hand-off to a session that
   is running. A hand-off to a session that has stopped waits in its mailbox just as the
-  `<sid>.handoff` marker does today; that case is the stall floor of reading 2 below
-  (#18).
+  `<sid>.handoff` marker does today; that case is the stall floor, item 2 of *What we take from
+  it* below (#18).
 - **Ask aside (`/btw`).** A question about what a session is doing, answered without
   disturbing it: one tool-less model call over that session's transcript up to its last
   complete request, streamed to the asker. The session itself never sees the question. This
@@ -429,20 +430,21 @@ guard, and the engine stamps the sender.
 
 An open-source (AGPL-3.0) console that runs many agents on one task. We read the source of
 one release: nothing built or run. Read for ideas only: because of the licence no code is
-copied into this repository. The file and line behind each observation is in the
-maintainer's notes.
+copied into this repository. Its name, and the file and line behind each observation, are
+deliberately not recorded here.
 
 ### What it does
 
 **A1 — Coordination through a graph, not messages.** A planner writes work items ("intents")
-as nodes; workers claim one with a compare-and-set `UPDATE … WHERE state='open'`; results come back as nodes with typed edges (`spawns`,
-`derived_from`, `yields`). States are a database CHECK: `open → running → done | blocked |
-exhausted | stopped | paused`.
+as nodes; workers claim one with a compare-and-set `UPDATE … WHERE state='open'`; results
+come back as nodes with typed edges (`spawns`, `derived_from`, `yields`). States are a
+database CHECK: `open → running → done | blocked | exhausted | stopped | paused`.
 
 **A2 — The planner is event-driven, debounced, and stateless per round.** Finished work, a
 finding, or a human change to the goals sends a trigger; a burst is debounced into one
-round, and a heartbeat (minimum 600 s) runs a round when nothing happens. Each round is a fresh model session. What carries over is a
-to-do list per task that the planner writes itself.
+round, and a heartbeat (minimum 600 s) runs a round when nothing happens. Each round is a
+fresh model session. What carries over is a to-do list per task that the planner writes
+itself.
 
 **A3 — The round starts with the facts, not with a request to look.** The prompt opens with
 the concrete triggers ("intent #12 finished, its conclusion: …", truncated to 800
@@ -482,12 +484,13 @@ a snapshot of the target agent's last complete request, saved every 250 ms; the 
 streams over SSE; four concurrent, 120 s timeout, 409 when the target is busy.
 
 **A7 — Live updates.** Every step goes through one function that writes an `activity` row
-with an increasing `seq` and then publishes it; the stream endpoint subscribes first, replays
-from `since` or `Last-Event-ID`, then tails, skipping sequence numbers already sent. Its graph view polls every 20 s instead of using that stream.
+with an increasing `seq` and then publishes it; the stream endpoint subscribes first,
+replays from `since` or `Last-Event-ID`, then tails, skipping sequence numbers already sent.
+Its graph view polls every 20 s instead of using that stream.
 
-**A8 — What not to copy.** The console listens on all interfaces by default; the first visitor sets the admin password; the token is accepted in
-the query string; CORS is `*`; agents run with permissions bypassed and only a hook gates
-them.
+**A8 — What not to copy.** The console listens on all interfaces by default; the first
+visitor sets the admin password; the token is accepted in the query string; CORS is `*`;
+agents run with permissions bypassed and only a hook gates them.
 
 ### What we take from it
 
@@ -558,7 +561,7 @@ is asked back from the agent rather than kept.
 
 ### Delivery is a call, not a file
 
-The maildir above settles *delivery*, and an earlier draft let that stand in for *authority*
+The maildir above settles *delivery*. It is tempting to let that stand in for *authority*
 as well. It does not. With one uid and the queue on a shared disk (O17), a session can write
 straight into another session's `new/` and put any `sender` on it, which makes the star policy
 of part 5 a label rather than a rule. Atomicity is not authorisation.
@@ -578,10 +581,11 @@ the engine's queue is simply unwritable by them. That is a larger change than an
 here and is not proposed; it is recorded as the thing to do if sessions ever run code that is
 not trusted at all.
 
-### Correcting an earlier version of this section
+### Why not SQLite
 
-An earlier draft put the registry and the mailbox in SQLite, arguing that deliver-once needs
-a transaction and is not cleanly achievable with files. That argument was wrong. The maildir
+The obvious alternative puts the registry and the mailbox in SQLite, on the argument that
+deliver-once needs a transaction and is not cleanly achievable with files. That argument is
+wrong. The maildir
 pattern has done exactly-once delivery with `rename(2)` for three decades, with no database
 and no package, and it removes the only hard reason this design had for one.
 
@@ -620,8 +624,8 @@ is a CORS simple request, so any page open in the user's browser could send one 
 without a preflight. `POST /api/sessions` starts an agent with the machine's git and gh
 credentials, and `auto` in the same body turns off its approval prompts. Lima forwards the
 port whenever the VM runs, so the window was not limited to a tunnel the user opened. Fixed
-separately in the core repository with a Host, Origin and Content-Type check and a regression
-test; not part of this plan, but it sets the baseline the rest of this section assumes.
+in #15 with a Host, Origin and Content-Type check and a regression test; not part of this
+plan, but it sets the baseline the rest of this section assumes.
 
 **What this plan adds to the model.**
 
@@ -642,13 +646,14 @@ test; not part of this plan, but it sets the baseline the rest of this section a
 
 ## What is still open
 
-1. *(Decided 2026-12-11, D3: the loss is accepted.)* **Whether `tmux attach` survives.** A protocol-driven session is not a pane. Either
-   sessions keep a PTY alongside the protocol channel, or terminal mode becomes a per-session
-   choice. Losing the attach route is a real cost, not a detail.
-2. *(Superseded 2026-12-11, D2: the bridges are not used; the same question now applies to
-   each vendor's own structured interface.)* **What the bridges expose.** Whether the Claude
-   and Codex ACP bridges carry permission mode, model switching and interrupts, or only
-   prompt and stream, is unverified.
+1. **Whether `tmux attach` survives.** *(Decided 2026-12-11, D3: the loss is accepted.)*
+   A protocol-driven session is not a pane. Either sessions keep a PTY alongside the
+   protocol channel, or terminal mode becomes a per-session choice. Losing the attach route
+   is a real cost, not a detail.
+2. **What the bridges expose.** *(Superseded 2026-12-11, D2: the bridges are not used; the
+   same question now applies to each vendor's own structured interface.)* Whether the
+   Claude and Codex ACP bridges carry permission mode, model switching and interrupts, or
+   only prompt and stream, is unverified.
 3. **Mailbox semantics.** `rename(2)` settles deliver-once; retention, ordering across
    senders, and the behaviour when the recipient is deleted or never becomes idle are open.
 4. **Cost of team traffic.** Agents addressing each other multiplies token use. Unmeasured,
@@ -656,16 +661,16 @@ test; not part of this plan, but it sets the baseline the rest of this section a
 5. **Resume across a restart** differs per vendor; ACP does not guarantee it.
 6. **Grok Build requires an xAI account.** None exists here today.
 7. **Credential scope.** Whether a team should get its own token instead of sharing the
-   guest's, from the threat model below.
-8. *(Changed 2026-12-11, D2: read "what the ACP bridges expose" below as "what each vendor's
-   own structured interface exposes".)* **What the engine is written in.** The storage is runtime-agnostic, so this is a free
-   choice rather than a consequence — but C8 made it binary rather than open: either node
-   becomes a declared requirement of the core, or a single static binary serves the existing
-   UI. "The dashboard stays node as an optional extra" is no longer available. Nothing in the
-   first step depends on the answer; the forcing point is parts 2 and 3, the first code that
-   has to be written in something. Three things known only by then change it: what the ACP
-   bridges expose, whether the engine must handle PTYs itself, and how much the engine turns
-   out to do.
+   guest's, from item 2 of the threat model above.
+8. **What the engine is written in.** *(Changed 2026-12-11, D2: read "what the ACP bridges
+   expose" below as "what each vendor's own structured interface exposes".)* The storage is
+   runtime-agnostic, so this is a free choice rather than a consequence — but C8 made it
+   binary rather than open: either node becomes a declared requirement of the core, or a
+   single static binary serves the existing UI. "The dashboard stays node as an optional
+   extra" is no longer available. Nothing in the first step depends on the answer; the
+   forcing point is parts 2 and 3, the first code that has to be written in something. Three
+   things known only by then change it: what the ACP bridges expose, whether the engine must
+   handle PTYs itself, and how much the engine turns out to do.
 
 ## First step
 
@@ -677,9 +682,10 @@ Install the Claude Code hooks, append one JSON line per event per session, and h
 dashboard read that instead of `paneState` for the vendors that have hooks.
 
 **Where the hook configuration lives matters, and the obvious place is wrong.**
-`~/.claude/settings.json` in the guest is merged from the host on every provision with a
-shallow `Object.assign({}, vm, host)` (O18): the day a `hooks` key appears on the Mac it
-replaces the guest's wholesale and every session silently loses its event source. It belongs
+The core cannot rely on user-level settings surviving: an overlay's post-provision hook may
+merge the host's `~/.claude/settings.json` over the guest's, and the one observed does so
+shallowly (O18). The day a `hooks` key appears on the host it then replaces the guest's
+wholesale and every session silently loses its event source. It belongs
 instead in the per-worktree `.claude/settings.local.json` that `_wt_seed_perms` already writes
 and git-excludes — the file the tooling owns, next to the permissions it already sets there,
 and per-session so the hook can carry the session id it belongs to. One blocker in that
@@ -706,7 +712,8 @@ has to be rewritten or backfilled, and a session that is never resumed keeps wor
 `wt-restore`.
 
 **Done means:** every one of those has its JSON output asserted in `tests/t/`; `server.js`
-parses no padded text (the `wt-repos` regex at `server.js:198` is gone); the human-readable
+parses no padded text (the regular expression that strips the padding from `wt-repos`
+output is gone); the human-readable
 output is unchanged when stdout is a TTY, which `wt-ls` already does and the others will have
 to; and a documented exit code per command rather than an English sentence on stderr alone.
 
