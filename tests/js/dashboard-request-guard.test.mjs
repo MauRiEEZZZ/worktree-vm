@@ -46,17 +46,17 @@ function request(port, { method = 'GET', path = '/', headers = {}, body }) {
 async function withServer(fn) {
   const home = mkdtempSync(join(tmpdir(), 'wt-test-guard.'));
   writeFileSync(join(home, '.bashrc'), 'wt-repos() { echo "demo example-org/demo-repo"; }\n');
-  const port = 20000 + Math.floor(Math.random() * 10000);
+  // PORT=0: the OS picks a free port and the server logs it; a port chosen here could be taken by then.
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], {
-    env: { ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PORT: String(port), PR_REVIEW_WATCH: '0', DIGEST: '0' },
+    env: { ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PORT: '0', PR_REVIEW_WATCH: '0', DIGEST: '0' },
   });
   let out = '', err = '';
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (err += d));
   try {
-    await new Promise((resolve, reject) => {
+    const port = await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(new Error(`server did not come up.\nstdout:${out}\nstderr:${err}`)), 8000);
-      child.stdout.on('data', () => { if (out.includes(`:${port}`)) { clearTimeout(t); resolve(); } });
+      child.stdout.on('data', () => { const m = out.match(/wt-dashboard on http:\/\/127\.0\.0\.1:(\d+)/); if (m) { clearTimeout(t); resolve(m[1]); } });
       child.on('exit', (c) => { clearTimeout(t); reject(new Error(`server exited early (${c}).\nstderr:${err}`)); });
     });
     await fn(port);
