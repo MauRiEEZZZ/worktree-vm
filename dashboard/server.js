@@ -708,10 +708,10 @@ async function pollReviewRequests() {
       if (prev && prev.headSha === headSha) continue;
       // (a skip below must not carry the error of an earlier failed start: that would make the next real
       // round look like round one again)
-      const { error: _err, errorAt: _errAt, ...prevOk } = prev || {};
+      const { error: _err, ...prevOk } = prev || {};
       // an entry that records a failed start (an error, and no session of its own) is a first review that
       // never ran (see the create-failed branch below), not an earlier round
-      const round = prev && !(prev.error && !prev.sid) ? (prev.round || 1) + 1 : 1;
+      const round = prev && !(prev.error && !prev.sid && !prev.headSha) ? (prev.round || 1) + 1 : 1;
       const since = prev && prev.headSha && prev.headSha !== headSha ? prev.headSha : null;
       if (since) console.log(`[pr-review] ${ledgerKey} moved ${since.slice(0, 8)} -> ${headSha.slice(0, 8)}, round ${round}`);
       // Dedup: don't duplicate a PR you already have a session for — but a repeat round
@@ -1069,7 +1069,7 @@ const server = http.createServer(async (req, res) => {
       return v ? send(res, 200, v) : send(res, 500, { error: `${REVIEW_ORIGINS_FILE} cannot be read` });
     }
     if (req.method === 'POST' && p === '/api/review-origins') {
-      const body = await readBody(req);
+      const body = (await readBody(req)) || {};   // a body of `null` is valid JSON and not an object
       const r = setReviewOrigin(body.origin, body.state);
       return r.error ? send(res, r.code, { error: r.error }) : send(res, 200, reviewOriginsView());
     }

@@ -349,6 +349,25 @@ github:
 assert_eq "$(refused 'github.review_owner: owner-a
 github.review_origins:
   owner-a: deny')" "refused" "the dotted form of the key is read as the key it is, and refused, not skipped"
+for CFG in 'github:
+  review_owner: owner-a
+repos:
+  review_origins: {owner-a/private: deny}' 'github:
+  review_owner: owner-a
+clone_paths:
+  review_origins: {owner-a/private: deny}' 'github:
+  review_owner: owner-a
+agents: {review_origins: {owner-a/private: deny}}' 'github:
+  review_owner: owner-a
+  excluded: {owner-a/private: deny}'; do
+  assert_eq "$(refused "$CFG")" "refused" "an inline map with a deny in it is refused wherever it is: $(printf '%s' "$CFG" | tail -1 | tr '\n' ' ')"
+done
+assert_eq "$(refused 'repos:
+  review_origins: acme/ro
+dashboard:
+  task_template: "respect {review_origins} and a/b: deny"
+github:
+  review_owner: owner-a')" "accepted" "a plain value or a quoted string that mentions them is not a flow value"
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
 FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"
