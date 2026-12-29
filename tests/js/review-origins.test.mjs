@@ -88,3 +88,9 @@ test('an entry without a state is a deny, and the same origin spelt twice resolv
   const eff2 = mergeToggles(new Map(), { 'owner-a/x': 'deny', 'Owner-A/x': 'allow' });
   assert.equal(eff2.get('owner-a/x').state, 'deny');
 });
+
+test('a doubled = makes the state unreadable, which is a deny, not an unreadable origin', () => {
+  const r = parseRules('owner-a=allow,owner-a/private==deny', '').rules;
+  assert.equal(matchOrigin(r, 'owner-a/private').allowed, false);
+  assert.equal(matchOrigin(r, 'owner-a/other').allowed, true);
+});

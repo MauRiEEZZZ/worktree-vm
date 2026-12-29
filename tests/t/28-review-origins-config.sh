@@ -145,6 +145,36 @@ for TYPO in 'reviews_origins:' 'review origins:' 'reviewOrigins:'; do
   $TYPO
     owner-a/x: deny")" "refused" "a misspelt key is refused even when the real one is absent: [$TYPO]"
 done
+STRAYS=('    owner-a/x: ""' '    owner-a/x: "deny"' '    owner-a/x: denied' '    owner-a/x deny' '    owner-a/x:')
+for STRAY in "${STRAYS[@]}"; do
+  assert_eq "$(refused "github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+  review_model: \"\"
+$STRAY")" "refused" "a stray deny after a sibling key, however it is spelt, is refused: [$STRAY]"
+done
+for STRAY in '  owner-c: denied' '  owner-c: "deny"' '  owner-a/x deny'; do
+  assert_eq "$(refused "github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+$STRAY")" "refused" "and at 2 spaces: [$STRAY]"
+done
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_orgins:
+    owner-a/x: denied')" "refused" "under a misspelt header (review_orgins)"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+---
+other:
+    owner-a/x: deny')" "refused" "after a document separator, or under another top-level key"
+assert_eq "$(refused 'default_base_branch: allow
+github:
+  review_owner: deny')" "accepted" "without review_origins in the file, a setting whose value happens to be allow or deny is not this parsers business"
 gen 'github:
   review_owner: owner-a
   review_origins:

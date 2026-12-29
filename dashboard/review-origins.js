@@ -31,7 +31,7 @@ function validOrigin(s) {
 function parseRules(envValue, reviewOwner) {
   const rules = new Map(), problems = [];
   for (const raw of String(envValue || '').split(',').map(x => x.trim()).filter(Boolean)) {
-    const i = raw.lastIndexOf('=');
+    const i = raw.indexOf('=');          // names cannot contain '=', so the first one splits: "owner-a/x==deny" is an unreadable state, not an unreadable origin
     const origin = validOrigin(i < 0 ? raw : raw.slice(0, i));   // "owner-a/x" alone is an entry without a state
     const state = i < 0 ? '' : raw.slice(i + 1).trim().toLowerCase();
     if (!origin) { problems.push(`ignored review origin ${JSON.stringify(raw)}: expected owner[/repo]=allow|deny`); continue; }
