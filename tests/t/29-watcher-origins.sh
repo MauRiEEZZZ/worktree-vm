@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# The watcher followed one owner (PR_REVIEW_OWNER, passed to `gh search --owner`). It now
+# searches ALL review requests addressed to the user and filters by origin: entries
+# `owner` or `owner/repo`, allow or deny, most specific wins, and an origin that is not on
+# the list starts nothing. Every skip is logged with the origin and the rule that decided.
+. "$(dirname "$0")/../lib.sh"
+t_sandbox_home
+S=1111111111111111111111111111111111111111
+t_dash_home "ra owner-a/y" "rx owner-a/x" "rb owner-b/z"
+t_gh_search '[
+ {"number":1,"url":"https://github.com/owner-a/y/pull/1","title":"t1","repository":{"nameWithOwner":"owner-a/y"}},
+ {"number":2,"url":"https://github.com/owner-a/x/pull/2","title":"t2","repository":{"nameWithOwner":"owner-a/x"}},
+ {"number":3,"url":"https://github.com/owner-b/z/pull/3","title":"t3","repository":{"nameWithOwner":"owner-b/z"}}]'
+t_gh_pr 1 feat/a "$S"; t_gh_pr 2 feat/b "$S"; t_gh_pr 3 feat/c "$S"
+fresh() { rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt-new.calls" "$T_GH_CALLS"; }
+
+# ---- a list allowing owner A and denying A/x ---------------------------------------------
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow,owner-a/x=deny" t_dash_poll
+CALLS="$(t_wt_new_calls)"; LOG="$(cat "$T_DASH_LOG")"
+assert_contains "$CALLS" "ra review-1 " "owner-a/y: allowed by owner-a, a session starts"
+assert_not_contains "$CALLS" "review-2 " "owner-a/x: denied, nothing starts"
+assert_not_contains "$CALLS" "review-3 " "owner-b/z: not on the list, nothing starts"
+assert_contains "$LOG" "skip owner-a/x#2 (origin owner-a/x: denied by owner-a/x=deny)" "the deny is logged with its rule"
+assert_contains "$LOG" "skip owner-b/z#3 (origin owner-b/z: not on the list)" "so is the origin that matched nothing"
+assert_not_contains "$(cat "$T_GH_CALLS")" "pr view 2" "a skipped origin costs no further GitHub call (#2)"
+assert_not_contains "$(cat "$T_GH_CALLS")" "pr view 3" "(#3)"
+assert_not_contains "$(cat "$T_GH_CALLS")" "--owner" "the search is no longer scoped to one owner"
+
+# ---- review_owner alone: as before ----------------------------------------------------------
+fresh
+PR_REVIEW_OWNER=owner-a t_dash_poll
+CALLS="$(t_wt_new_calls)"
+assert_contains "$CALLS" "ra review-1 " "review_owner only: its repositories start sessions"
+assert_contains "$CALLS" "rx review-2 " "all of them"
+assert_not_contains "$CALLS" "review-3 " "and another owner does not"
+assert_contains "$(cat "$T_DASH_LOG")" "skip owner-b/z#3 (origin owner-b/z: not on the list)" "and is logged as skipped"
+
+# ---- nothing configured: nothing is asked ---------------------------------------------------
+fresh
+t_dash_poll
+assert_eq "$(cat "$T_GH_CALLS" 2>/dev/null)" "" "no origin allowed anywhere: no GitHub call at all"
+assert_eq "$(t_wt_new_calls)" "" "and no session"
+
+# ---- a toggle file is read without a restart's worth of ceremony ------------------------------
+fresh
+mkdir -p "$T_HOME/.wt-meta"; echo '{"owner-b":"allow"}' > "$T_HOME/.wt-meta/review-origins.json"
+PR_REVIEW_ORIGINS="owner-a=allow,owner-a/x=deny" t_dash_poll
+assert_contains "$(t_wt_new_calls)" "rb review-3 " "an origin allowed only in the toggle file starts a session"
+fresh
+mkdir -p "$T_HOME/.wt-meta"; echo '{"owner-a/y":"deny"}' > "$T_HOME/.wt-meta/review-origins.json"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_not_contains "$(t_wt_new_calls)" "ra review-1 " "and a toggle can deny what the config allows"
+assert_contains "$(cat "$T_DASH_LOG")" "denied by owner-a/y=deny" "naming the rule"
+
+# ---- the filter runs after the search: a search cut at its limit is said out loud ------------------
+fresh
+node -e 'console.log(JSON.stringify(Array.from({length:1000},(_,i)=>({number:i+1,url:"https://github.com/owner-z/r/pull/"+(i+1),title:"t",repository:{nameWithOwner:"owner-z/r"}}))))' > "$T_GH_DIR/search.json"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_contains "$(cat "$T_DASH_LOG")" "search returned the limit (1000) — results may be incomplete" "a full result set is reported, not mistaken for all of them"
+t_gh_search '[
+ {"number":1,"url":"https://github.com/owner-a/y/pull/1","title":"t1","repository":{"nameWithOwner":"owner-a/y"}},
+ {"number":2,"url":"https://github.com/owner-a/x/pull/2","title":"t2","repository":{"nameWithOwner":"owner-a/x"}},
+ {"number":3,"url":"https://github.com/owner-b/z/pull/3","title":"t3","repository":{"nameWithOwner":"owner-b/z"}}]'
+
+# ---- a toggle file that cannot be read does not run the watcher on a guess ---------------------
+fresh
+mkdir -p "$T_HOME/.wt-meta"; echo '{not json' > "$T_HOME/.wt-meta/review-origins.json"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_eq "$(t_wt_new_calls)" "" "a corrupt toggle file: nothing starts"
+assert_contains "$(cat "$T_DASH_LOG")" "cannot be read — not polling" "and the log says why"
+t_end

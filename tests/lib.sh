@@ -56,6 +56,9 @@ t_use_stubs() {  # copy named stubs from tests/stubs into the test PATH
 
 # ---- helpers ---------------------------------------------------------------------
 ttmux() { "$T_STUBS/tmux" "$@"; }   # explicit: tmux on the test-private socket
+# The operator's own watcher/dashboard settings must not leak into a server the tests start.
+unset PR_REVIEW_WATCH PR_REVIEW_DRYRUN PR_REVIEW_OWNER PR_REVIEW_ORIGINS PR_REVIEW_MODEL PR_REVIEW_CODEX_MODEL PR_REVIEW_POLL_MS
+
 t_sandbox_home() { HOME="$T_HOME"; export HOME; }
 
 # ---- dashboard watcher harness ------------------------------------------------------
@@ -84,7 +87,9 @@ t_dash_home() {
 printf '%s\n' "$*" >> "$T_GH_CALLS"
 d="$T_GH_DIR"
 case "$1 $2" in
-  "search prs") cat "$d/search.json" 2>/dev/null || echo '[]' ;;
+  "search prs")
+    if [ -f "$d/search.rc" ]; then echo 'search failed' >&2; exit "$(cat "$d/search.rc")"; fi
+    cat "$d/search.json" 2>/dev/null || echo '[]' ;;
   "pr view")
     n="$3"
     case "$*" in
