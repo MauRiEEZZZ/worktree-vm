@@ -49,7 +49,7 @@ test('entries that cannot be read are reported, and an unreadable state denies',
   const { rules, problems } = parseRules('a/b/c=allow,=allow,owner-a=maybe,owner-b,owner-c=allow', '');
   // an entry with a readable origin and an unreadable state is a deny, never a missing line:
   // dropping it would leave a broader allow covering what was meant to be excluded
-  assert.deepEqual([...rules], [['owner-a', 'deny'], ['owner-c', 'allow']]);
+  assert.deepEqual([...rules], [['owner-a', 'deny'], ['owner-b', 'deny'], ['owner-c', 'allow']]);
   assert.equal(problems.length, 4);
   const broad = parseRules('owner-a=allow,owner-a/x=denied', '').rules;
   assert.equal(matchOrigin(broad, 'owner-a/x').allowed, false, 'a misspelt deny still denies');
@@ -76,4 +76,15 @@ test('a toggle file with an entry that cannot be read is not valid as a whole', 
   assert.equal(validToggles({ 'a/b/c': 'allow' }), false);
   assert.equal(validToggles([]), false);
   assert.equal(validToggles(null), false);
+});
+
+test('an entry without a state is a deny, and the same origin spelt twice resolves to the deny', () => {
+  const r = parseRules('owner-a=allow,owner-a/x', '').rules;
+  assert.equal(matchOrigin(r, 'owner-a/x').allowed, false, 'an entry with no state denies');
+  const twice = parseRules('owner-a/x=deny,Owner-A/x=allow', '').rules;
+  assert.equal(twice.get('owner-a/x'), 'deny');
+  const eff = mergeToggles(new Map(), { 'Owner-A/x': 'allow', 'owner-a/x': 'deny' });
+  assert.equal(eff.get('owner-a/x').state, 'deny', 'in a toggle file as well, whatever the order');
+  const eff2 = mergeToggles(new Map(), { 'owner-a/x': 'deny', 'Owner-A/x': 'allow' });
+  assert.equal(eff2.get('owner-a/x').state, 'deny');
 });

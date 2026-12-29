@@ -59,11 +59,11 @@ assert_contains "$OUT" "unsupported line" "a space before the colon of the heade
 OUT="$(gen 'github:
   review_origins:
   - owner-a/x: deny' 2>&1)"
-assert_contains "$OUT" "is a list" "a list at the key own indent is refused"
+assert_contains "$OUT" "unsupported line" "a list at the key own indent is refused"
 OUT="$(gen 'github:
   review_owner: owner-a
   review_origins: [owner-a/x]' 2>&1)"
-assert_contains "$OUT" "is a list" "so is an inline list, which came out as an origin called 0"
+assert_contains "$OUT" "unsupported line" "so is an inline list, which came out as an origin called 0"
 OUT="$(gen 'github:
   "review_origins":
     owner-a/x: deny' 2>&1)"
@@ -71,7 +71,26 @@ assert_contains "$OUT" "without quotes" "a quoted review_origins key is refused:
 OUT="$(gen 'github:
    review_origins:
     owner-a/x: [deny]' 2>&1)"
-assert_contains "$OUT" "unsupported line" "three spaces of indentation are refused: the flattener would read them as another level"
+assert_contains "$OUT" "indent with 2 spaces" "three spaces of indentation are refused when review_origins is used: the flattener would read them as another level"
+gen 'github:
+   review_owner: owner-a      # 3 spaces, no review_origins' >/dev/null 2>&1
+assert_eq "$?" "0" "a config that never mentions review_origins keeps working whatever its indentation"
+assert_eq "$(val PR_REVIEW_OWNER)" "owner-a" "and still reaches the dashboard"
+OUT="$(gen 'github :
+  review_owner: owner-a
+  review_origins:
+    owner-a/y:
+    owner-a/x: [deny]' 2>&1)"
+assert_contains "$OUT" "unsupported line" "a space before the colon of github changes nothing"
+OUT="$(gen 'github:
+  review_owner: owner-a
+  review_origins
+    owner-a/x: deny' 2>&1)"
+assert_contains "$OUT" "unsupported line" "review_origins without its colon is refused, not an empty list"
+gen 'github:
+  review_origins:
+    12345: allow' >/dev/null 2>&1
+assert_eq "$?" "0" "an owner that is all digits is a name like any other"
 gen 'hooks:
   review_origins:
     anything: [x]

@@ -32,12 +32,13 @@ function parseRules(envValue, reviewOwner) {
   const rules = new Map(), problems = [];
   for (const raw of String(envValue || '').split(',').map(x => x.trim()).filter(Boolean)) {
     const i = raw.lastIndexOf('=');
-    const origin = i < 0 ? null : validOrigin(raw.slice(0, i));
+    const origin = validOrigin(i < 0 ? raw : raw.slice(0, i));   // "owner-a/x" alone is an entry without a state
     const state = i < 0 ? '' : raw.slice(i + 1).trim().toLowerCase();
     if (!origin) { problems.push(`ignored review origin ${JSON.stringify(raw)}: expected owner[/repo]=allow|deny`); continue; }
     // A state that cannot be read is a DENY, not a missing line: dropping "owner-a/x=denied"
     // would leave owner-a's allow covering the very repository somebody meant to exclude.
     if (!STATES.includes(state)) { problems.push(`review origin ${JSON.stringify(raw)}: state is not allow or deny, treated as deny`); rules.set(origin, 'deny'); continue; }
+    if (rules.get(origin) === 'deny') continue;   // the same origin spelt twice: the deny wins
     rules.set(origin, state);
   }
   if (reviewOwner) {
@@ -58,7 +59,7 @@ function mergeToggles(configRules, toggles) {
   if (toggles && typeof toggles === 'object') {
     for (const [k, v] of Object.entries(toggles)) {
       const o = validOrigin(k);
-      if (o && STATES.includes(v)) eff.set(o, { state: v, source: 'toggle' });
+      if (o && STATES.includes(v) && !(eff.get(o) && eff.get(o).source === 'toggle' && eff.get(o).state === 'deny')) eff.set(o, { state: v, source: 'toggle' });
     }
   }
   return eff;

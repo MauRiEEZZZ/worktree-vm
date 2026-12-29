@@ -465,6 +465,9 @@ async function createSession(body) {
 }
 
 // --- PR-review watcher -----------------------------------------------------
+// Is this repository still allowed? Asked again just before the watcher acts (the calls in
+// between take seconds): a deny clicked meanwhile wins. An unreadable toggle file is "no".
+function stillAllowed(full) { const r = effectiveRules(); return r !== null && ORIGINS.matchOrigin(r, full).allowed; }
 // Periodically ask GitHub for open PRs where review is requested from the authenticated
 // user (all of them, then filtered by origin, see effectiveRules); for each PR in a known repo, auto-start a review
 // dev-session (on the PR's branch) with a "review + ask before posting" prompt.
@@ -638,7 +641,11 @@ async function pollReviewRequests() {
       const ledgerKey = `${full}#${pr.number}`;
       // Origin first, before anything costs a call: an allow-list, so an origin that
       // matches no entry starts nothing and is remembered for the dashboard to offer.
-      const om = ORIGINS.matchOrigin(rules, full);
+      // The rules are read again for every PR: a deny clicked while this poll runs (a slow
+      // search, a long list) must stop what it has not started yet.
+      const rulesNow = effectiveRules();
+      if (rulesNow === null) { POLL = { at: Date.now(), error: `${REVIEW_ORIGINS_FILE} cannot be read` }; console.error(`[pr-review] ${REVIEW_ORIGINS_FILE} cannot be read — poll stopped`); return; }
+      const om = ORIGINS.matchOrigin(rulesNow, full);
       if (!om.allowed) {
         console.log(`[pr-review] skip ${ledgerKey} (origin ${full}: ${om.rule ? `denied by ${om.rule}` : 'not on the list'})`);
         if (!om.rule) unlisted.set(full, { pr: pr.number, title: pr.title || '', at: Date.now() });
@@ -672,6 +679,7 @@ async function pollReviewRequests() {
       const ownerSid = existing.get(ledgerKey);
       if (ownerSid) {
         seen[ledgerKey] = { ...prev, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
+        if (since && !stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not handed over`); continue; }
         if (since) {
           handOff(ownerSid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
           console.log(`[pr-review] ${ledgerKey}: new commits since ${since.slice(0, 8)} — handed to ${ownerSid} (round ${round})`);
@@ -689,6 +697,7 @@ async function pollReviewRequests() {
       const holder = await worktreeForBranch(key, headRef);
       if (holder) {
         seen[ledgerKey] = { ...prev, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
+        if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
         const hsid = since ? sidOfWorktree(holder) : null;
         if (hsid) handOff(hsid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
         console.log(since
@@ -703,6 +712,7 @@ async function pollReviewRequests() {
       const name = round > 1 ? `review-${pr.number}-r${round}` : `review-${pr.number}`;
       if (fs.existsSync(path.join(WT_TREES, key, name))) { seen[ledgerKey] = { sid: sidOf(key, name), headSha, round, at: Date.now() }; writeSeen(seen); continue; }
       if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, name)} for ${ledgerKey} — "${pr.title}"${since ? ` (round ${round}, since ${since.slice(0, 8)})` : ''}`); continue; }
+      if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
       const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) });
@@ -1102,7 +1112,7 @@ if (PR_REVIEW_WATCH) {
   // watcher without a restart. A poll with nothing allowed makes no GitHub call.
   const eff = effectiveRules();
   const allowed = eff ? [...eff.values()].filter(r => r.state === 'allow').length : 0;
-  console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, ${allowed ? `${allowed} allowed origin(s)` : 'idle until an origin is allowed (github.review_origins, or the dashboard)'}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
+  console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, ${!eff ? `not polling: ${REVIEW_ORIGINS_FILE} cannot be read` : allowed ? `${allowed} allowed origin(s)` : 'idle until an origin is allowed (github.review_origins, or the dashboard)'}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
   // One poll at a time: each writes back its own copy of the ledger, so a slow poll
   // (a slow GitHub) overlapping the next would undo what the later one recorded.
   let polling = false;

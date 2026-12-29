@@ -71,10 +71,6 @@ if [ -f "$CONFIG_FILE" ]; then
         # in a repository name survives the flattening.
         _o="${key#github.review_origins.}"
         _o="${_o#[\"\']}"; _o="${_o%[\"\']}"      # the flattener keeps the quotes of a quoted key
-        # a bare number is the index of a list item ("- owner-a/x: deny", "[owner-a/x]")
-        if printf '%s' "$_o" | grep -Eq '^[0-9]+$'; then
-          echo "generate-env: github.review_origins is a list; write one 'owner[/repo]: allow|deny' per line" >&2; exit 1
-        fi
         # an origin that cannot be read as owner or owner/repo (a URL, a trailing slash) would be
         # dropped by the dashboard, and with it its deny: refuse the config instead
         if ! printf '%s' "$_o" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9._-]+)?$'; then
@@ -119,24 +115,31 @@ if [ -f "$CONFIG_FILE" ]; then
   # The same pass refuses what the flattener would turn into something else: a list or a
   # nested value under an origin ("owner-a/x: [deny]", "- owner-a/x: deny") comes out as a
   # key like owner-a/x.0 that no rule matches, which drops its deny without a word.
+  # The indentation rule only applies when review_origins is written at all, so a config
+  # without it keeps working whatever its indentation (the flattener rounds odd indents).
+  _ro=0; grep -Eq '^[[:space:]]*["\047]?review_origins' "$CONFIG_FILE" && _ro=1
   while IFS=$'\t' read -r _kind _o; do
     case "$_kind" in
+      I) echo "generate-env: github: indent with 2 spaces per level (no tabs) when review_origins is used, not '${_o}'" >&2; exit 1 ;;
       X) echo "generate-env: github.review_origins: unsupported line '${_o}': write one 'owner[/repo]: allow|deny' per line" >&2; exit 1 ;;
       E) printf '%s' "$_o" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9._-]+)?$' \
            || { echo "generate-env: github.review_origins.${_o}: not an owner or owner/repo" >&2; exit 1; }
          REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=deny"
          echo "generate-env: github.review_origins.${_o} has no value, treated as deny" >&2 ;;
     esac
-  done < <(awk '
+  done < <(awk -v ro="$_ro" '
     # Inside the block only blank lines, comments and exactly "    origin: value" are accepted;
     # anything else is refused, because the flattener would read it as something no rule matches.
-    /^[^ \t#]/ { top = $0; sub(/:.*$/, "", top); inb = 0; next }       # a top-level key
+    /^[^ \t#]/ { top = $0; sub(/[[:space:]]*:.*$/, "", top); inb = 0; next }       # a top-level key
     # The flattener reads indentation as int(spaces / 2) levels, so 3 spaces or a tab quietly
     # become something else. Inside github only 2-space steps are accepted.
-    top == "github" && !/^[[:space:]]*(#.*)?$/ {
+    ro && top == "github" && !/^[[:space:]]*(#.*)?$/ {
       match($0, /^[ \t]*/)
-      if (substr($0, 1, RLENGTH) ~ /\t/ || RLENGTH % 2) { print "X\t" $0; next }
+      if (substr($0, 1, RLENGTH) ~ /\t/ || RLENGTH % 2) { print "I\t" $0; next }
     }
+    # review_origins without its colon, or with an inline value (a list), is not a block
+    top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*(#.*)?$/ { print "X\t" $0; next }
+    top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*\[/ { print "X\t" $0; next }
     top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*(#.*)?$/ { inb = 1; next }
     !inb { next }
     /^[[:space:]]*(#.*)?$/ { next }

@@ -88,6 +88,7 @@ printf '%s\n' "$*" >> "$T_GH_CALLS"
 d="$T_GH_DIR"
 case "$1 $2" in
   "search prs")
+    [ -f "$d/delay" ] && sleep "$(cat "$d/delay")"
     if [ -f "$d/search.rc" ]; then echo 'search failed' >&2; exit "$(cat "$d/search.rc")"; fi
     cat "$d/search.json" 2>/dev/null || echo '[]' ;;
   "pr view")
@@ -109,7 +110,7 @@ t_gh_search() { mkdir -p "$T_GH_DIR"; printf '%s\n' "$1" > "$T_GH_DIR/search.jso
 t_gh_pr() { mkdir -p "$T_GH_DIR"; printf '{"headRefName":"%s","headRefOid":"%s","baseRefName":"%s"}\n' "$2" "$3" "${4:-main}" > "$T_GH_DIR/pr-$1.json"; }
 t_dash_start() {
   : > "$T_DASH_LOG"
-  PORT=0 WT_SESSIONS_DIR="$T_HOME/.wt-sessions" PR_REVIEW_POLL_MS=3600000 DIGEST=0 node "$T_REPO/dashboard/server.js" >> "$T_DASH_LOG" 2>&1 &
+  PORT=0 WT_SESSIONS_DIR="$T_HOME/.wt-sessions" PR_REVIEW_POLL_MS="${T_POLL_MS:-3600000}" DIGEST=0 node "$T_REPO/dashboard/server.js" >> "$T_DASH_LOG" 2>&1 &
   T_DASH_PID=$!
   local i
   for i in $(seq 1 100); do
