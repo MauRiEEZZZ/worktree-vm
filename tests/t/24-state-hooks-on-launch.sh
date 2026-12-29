@@ -35,6 +35,27 @@ assert_eq "$(cmp "$T_HOME/.claude.json" "$T_TMP/claude.json.before" && echo same
 assert_eq "$(field "$META/demo--plain.events.jsonl" 0 event)" launch "the log starts with a launch line"
 assert_eq "$(field "$META/demo--plain.events.jsonl" 0 claude_version)" 2.1.358 "with Claude's version"
 
+# the generated file, whole
+SHAPE="$(node -e 'const h=require(process.argv[1]).hooks; for (const [e, l] of Object.entries(h)) { const x=l[0].hooks[0]; console.log([e, l[0].matcher||"-", x.timeout||"-", x.async?"async":"sync", l.length, l[0].hooks.length].join(" ")) }' "$META/demo--plain.hooks.json" | sort)"
+assert_eq "$SHAPE" "$(sort <<'SHAPE'
+SessionStart - 5 sync 1 1
+UserPromptSubmit - 5 sync 1 1
+PreToolUse AskUserQuestion|ExitPlanMode 5 sync 1 1
+PermissionRequest - 5 sync 1 1
+PermissionDenied - 5 sync 1 1
+PostToolUse - 5 sync 1 1
+PostToolUseFailure - 5 sync 1 1
+Notification - 5 sync 1 1
+Elicitation - 5 sync 1 1
+ElicitationResult - 5 sync 1 1
+Stop - 5 sync 1 1
+StopFailure - 5 sync 1 1
+Interrupt - 5 sync 1 1
+SubagentStop - 5 sync 1 1
+SessionEnd - - sync 1 1
+SHAPE
+)" "the 15 events, one matcher, synchronous, and no timeout that would raise SessionEnd's budget"
+
 # the command in the generated file, run as Claude would run it
 node -e 'const h=require(process.argv[1]).hooks.Stop[0].hooks[0]; require("child_process").spawnSync(h.command,h.args,{input:JSON.stringify({hook_event_name:"Stop",session_id:"s1"})})' "$META/demo--plain.hooks.json"
 assert_eq "$(field "$META/demo--plain.events.jsonl" 1 event)" Stop "the hooks file's command writes to this session's log"

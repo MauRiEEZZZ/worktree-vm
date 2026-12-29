@@ -48,6 +48,12 @@ test('never records prompts, tool input, responses or messages', t => {
   assert.ok(!fs.readFileSync(file, 'utf8').includes(secret));
 });
 
+test('drops a listed field that is not a string', t => {
+  const { home, file } = sandbox(t);
+  quiet(hook(home, JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', reason: { text: 'CANARY' }, source: ['CANARY'], tool_name: 7, action: null })));
+  assert.deepEqual(Object.keys(lines(file)[0]).sort(), ['event', 'launch', 'session_id', 'sid', 'ts', 'v']);
+});
+
 test('records the error type of StopFailure', t => {
   const { home, file } = sandbox(t);
   quiet(hook(home, JSON.stringify({ hook_event_name: 'StopFailure', session_id: 's1', error: 'rate_limit' })));
@@ -56,7 +62,7 @@ test('records the error type of StopFailure', t => {
 
 test('keeps a line under 4096 bytes and whole', t => {
   const { home, file } = sandbox(t);
-  quiet(hook(home, JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', cwd: '€😀'.repeat(3000), transcript_path: '"\\'.repeat(3000) })));
+  quiet(hook(home, JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', cwd: 'x' + '€😀'.repeat(3000), transcript_path: '"\\'.repeat(3000) })));
   const raw = fs.readFileSync(file);
   assert.ok(raw.length < 4096, `${raw.length} bytes`);
   const [l] = lines(file);
