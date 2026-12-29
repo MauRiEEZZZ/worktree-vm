@@ -121,6 +121,13 @@ assert_contains "$OUT" "already running" "the second attaches"
 gone demo--plain
 t_use_stubs claude
 
+# a lock that cannot be opened stops no launch
+rm -f "$META/demo--plain.launchlock"; mkdir "$META/demo--plain.launchlock"
+run_wt "wt-resume demo plain" >/dev/null 2>&1
+assert_contains "$(last_launch)" "--continue" "resumed without the lock"
+gone demo--plain
+rmdir "$META/demo--plain.launchlock"
+
 # a resume that cannot install the hooks must not leave the previous launch's log
 mkdir -p "$META/demo--plain.hooks.json.tmp"
 run_wt "wt-resume demo plain" >/dev/null 2>&1

@@ -157,9 +157,13 @@ wt-resume() {
     echo "would resume: $label ($agent${model:+, model $model}) in $dir${task:+   (task: $task)} [no-launch]"; return 0
   fi
   # One launch at a time: a second caller would log a launch of its own that no
-  # process carries. fd 9 is closed for what outlives this call.
+  # process carries. fd 9 is closed for what outlives this call. The lock never
+  # stops a launch: without it, or after 30 s of waiting, go on.
+  local lock="$WT_META/$sid.launchlock"
+  mkdir -p "$WT_META" 2>/dev/null
+  ( : >>"$lock" ) 2>/dev/null || lock=/dev/null
   {
-    flock 9
+    [ "$lock" = /dev/null ] || flock -w 30 9 || echo "warning: $sid: another resume holds the launch lock; going on" >&2
     if tmux has-session -t "=$sid" 2>/dev/null; then
       echo "session already running: $sid"
       # A task can only ride along with a LAUNCH. Say that rather than dropping it:
@@ -173,7 +177,7 @@ wt-resume() {
       _wt_apply_color "$sid" "$agent" 9>&-   # re-apply the prompt-bar colour (it isn't persisted)
       echo "resumed: $label ($agent)  (tmux $sid)${task:+   (task: $task)}"
     fi
-  } 9>"$WT_META/$sid.launchlock"
+  } 9>>"$lock"
   if [ -n "${TMUX:-}" ]; then tmux switch-client -t "=$sid";
   elif [ -t 1 ]; then tmux attach -t "=$sid";
   else echo "attach with: tmux attach -t =$sid"; fi

@@ -94,6 +94,8 @@ function reduce(entries) {
         const key = asked.has(askKey(e)) ? askKey(e) : [...asked.keys()].find(k => k.startsWith(`${e.agent_id || ''} `));
         const n = asked.get(key);
         if (n > 1) asked.set(key, n - 1); else asked.delete(key);
+        if (!n) break;                    // nothing open: a late answer revives no turn
+        if (!main && ended) resumed.add(e.agent_id);
         answered(e.ts);
         break;
       }
@@ -103,7 +105,8 @@ function reduce(entries) {
         const key = keyOf(e), n = pending.get(key);
         if (n) { if (n > 1) pending.set(key, n - 1); else pending.delete(key); }
         if (n && !main && ended) resumed.add(e.agent_id);
-        if (n ? !pending.size : QUESTION_TOOLS.has(e.tool_name) && e.event !== 'PermissionDenied') answered(e.ts);
+        // a question seen only through its PreToolUse has no prompt to count
+        if (n ? !pending.size : QUESTION_TOOLS.has(e.tool_name) && e.event !== 'PermissionDenied' && s.state === 'waiting: question') answered(e.ts);
         else if (n) set(waitingFor(), e.ts);
         break;
       }
@@ -120,9 +123,12 @@ function reduce(entries) {
           if (had && pending.size) set(waitingFor(), e.ts);
           else if (had && asked.size) set('waiting: question', e.ts);
           else if (had) set(turn, e.ts, turnReason);
-          // the last approved background agent is gone: its approval had made the card say working
-          if (e.event === 'SubagentStop' && resumed.delete(e.agent_id) && !resumed.size && !pending.size && !asked.size
-            && s.state === 'working') set(ended.state, e.ts, ended.reason);
+          // after the main turn ended only a background agent's approval or answer makes
+          // the card say working: with the last such agent gone, the turn's end is back
+          if (e.event === 'SubagentStop') {
+            resumed.delete(e.agent_id);
+            if (ended && !resumed.size && !pending.size && !asked.size && s.state === 'working') set(ended.state, e.ts, ended.reason);
+          }
         } else if (e.event === 'Stop' || e.event === 'StopFailure') {
           clearOpen();
           set(e.event === 'Stop' ? 'finished' : 'failed', e.ts);
