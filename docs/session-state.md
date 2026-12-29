@@ -60,9 +60,9 @@ the current session.
 | `UserPromptSubmit` | main | `working`; nothing pending |
 | `PermissionRequest` | any agent | `waiting: permission`, or `waiting: question` for `AskUserQuestion` and `ExitPlanMode`; one more pending for this agent and tool |
 | `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` | same agent and tool as a pending prompt | one less pending; `working` when none is left |
-| `PreToolUse` | `AskUserQuestion`, `ExitPlanMode` | `waiting: question` |
+| `PreToolUse` | `AskUserQuestion` | `waiting: question` |
 | `Elicitation` | | `waiting: question` |
-| `PostToolUse` of those two tools, `ElicitationResult` | | `working`, or still waiting while another prompt is pending |
+| `PostToolUse` of `AskUserQuestion` or `ExitPlanMode`, `ElicitationResult` | | `working`, or still waiting while another prompt is pending |
 | `Stop` | main | `finished`; nothing pending |
 | `StopFailure` | main | `failed`; nothing pending |
 | `Interrupt` | main | `interrupted`, with `reason` as `stateReason` (`permission_denied` shows as *denied*, the others as *stopped*); nothing pending |
@@ -118,9 +118,13 @@ Read the last lines against the table above.
   background agent's prompt can so disappear from the card (`finished` or
   `working`) while it still waits for a person, for example when another
   background agent finishes and starts a new main turn.
-- A question is tracked by its `PermissionRequest`, which follows its
-  `PreToolUse` at once (observed in the default and auto permission modes). An
-  event of another agent landing between the two can hide or keep the question.
+- A question is tracked by its `PermissionRequest`, which follows
+  `AskUserQuestion`'s `PreToolUse` at once (observed in the default and auto
+  permission modes). An event of another agent landing between the two can hide
+  or keep the question.
+- No hook matches `ExitPlanMode` before it runs: a settings hook that names it
+  makes `/plan` enter plan mode instead of opening its sidebar (per the hooks
+  reference). A plan approval is seen through its `PermissionRequest` alone.
 - A launch waits at most 30 seconds for another launch of the same session. An
   `agent-launch` overlay hook slower than that can leave the log on the launch
   that did not start: the card then reads the screen until the next resume.
@@ -132,8 +136,6 @@ Read the last lines against the table above.
   prompt hooks run) has already been logged: `working` until the next event.
 - `/fork` and moving a conversation to the background start a copy that may carry
   the same settings; its `SessionStart` then takes over the log.
-- Because a hook matches `ExitPlanMode`, `/plan` enters plan mode instead of
-  opening its sidebar (Claude Code 2.1.346 and later, per the hooks reference).
 - If writing stops after events exist, the dashboard cannot know; the age of the
   last event is the only sign.
 
@@ -149,6 +151,10 @@ background subagent's prompt each showed the state in the table above, with
 `stateSource: "events"`. After a killed session was resumed, the old process's
 `SessionEnd` arrived *after* the new `SessionStart`; its launch id kept it out.
 
+The plan-approval row was recorded separately, through `wt-new` with the hook
+matcher naming `AskUserQuestion` only: plan mode entered with `/plan`, one plan
+approved and one dismissed.
+
 | Step | Events, in order |
 |---|---|
 | Detached launch with `--settings` and a task | starts, the task arrives: `SessionStart` (`startup`), `UserPromptSubmit` |
@@ -159,7 +165,7 @@ background subagent's prompt each showed the state in the table above, with
 | Permission dismissed with **Esc** | the same `Interrupt` |
 | `AskUserQuestion`, answered | `PreToolUse`, **`PermissionRequest`**, `PostToolUse`, `Stop` |
 | `AskUserQuestion`, dismissed with Esc | `PreToolUse`, `PermissionRequest`, `Interrupt` (`permission_denied`) |
-| `ExitPlanMode`, rejected | `PreToolUse`, `PermissionRequest`, `Interrupt` (`permission_denied`) |
+| Plan approval (`ExitPlanMode`), no `PreToolUse` hook for it | `PermissionRequest` (`tool_name: ExitPlanMode`); approved: `PostToolUse`; dismissed with Esc: `Interrupt` (`permission_denied`) |
 | Esc in the middle of a turn | `Interrupt` (`source: user`, `reason: stop`) |
 | A finished turn | `Stop`, then often a `SubagentStop` with an empty `agent_type` (an internal agent) |
 | `/compact` | `SubagentStop` (internal), `SessionStart` (`compact`); no prompt, no `Stop` |

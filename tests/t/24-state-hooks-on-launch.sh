@@ -40,7 +40,7 @@ SHAPE="$(node -e 'const h=require(process.argv[1]).hooks; for (const [e, l] of O
 assert_eq "$SHAPE" "$(sort <<'SHAPE'
 SessionStart - 5 sync 1 1
 UserPromptSubmit - 5 sync 1 1
-PreToolUse AskUserQuestion|ExitPlanMode 5 sync 1 1
+PreToolUse AskUserQuestion 5 sync 1 1
 PermissionRequest - 5 sync 1 1
 PermissionDenied - 5 sync 1 1
 PostToolUse - 5 sync 1 1

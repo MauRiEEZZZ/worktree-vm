@@ -35,7 +35,7 @@ test('a turn: permission, question, answer, finished, ended', () => {
     [done(), 'working'],
     [ev('PreToolUse', { tool_name: 'AskUserQuestion' }), 'waiting: question'],
     [ask('AskUserQuestion'), 'waiting: question'], [done('AskUserQuestion'), 'working'],
-    [ev('PreToolUse', { tool_name: 'ExitPlanMode' }), 'waiting: question'], [done('ExitPlanMode'), 'working'],
+    [ask('ExitPlanMode'), 'waiting: question'], [done('ExitPlanMode'), 'working'],
     [ev('Elicitation', { mcp_server_name: 'demo' }), 'waiting: question'], [ev('ElicitationResult'), 'working'],
     [ev('Stop'), 'finished'], [ev('Notification', { notification_type: 'idle_prompt' }), 'finished'],
     [ev('SessionEnd', { reason: 'prompt_input_exit' }), 'ended'],

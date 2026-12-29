@@ -24,7 +24,7 @@ _wt_state_prepare() {  # $1=sid
       const hook = { type: "command", command: e.WT_S_HOOK, args: [e.WT_S_SID, launch] };
       // SessionEnd hooks share a 1.5 s budget that a per-hook timeout would raise
       if (event !== "SessionEnd") hook.timeout = 5;
-      hooks[event] = [{ ...(event === "PreToolUse" ? { matcher: "AskUserQuestion|ExitPlanMode" } : {}), hooks: [hook] }];
+      hooks[event] = [{ ...(event === "PreToolUse" ? { matcher: "AskUserQuestion" } : {}), hooks: [hook] }];
     }
     fs.writeFileSync(file + ".tmp", JSON.stringify({ hooks }, null, 2) + "\n");
     fs.renameSync(file + ".tmp", file);
