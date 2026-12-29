@@ -101,4 +101,30 @@ t_gh_pr 1 feat/a "$A2"
 PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
 assert_contains "$(cat "$T_DASH_LOG")" "round 2" "after a skip and a failed follow-up the retry is round 2, not round 1"
 assert_not_contains "$(t_wt_new_calls)" "ra review-1 " "and is not started as review-1"
+
+# ---- (7) a deny while createSession itself waits (its branch check runs git): the check just before the spawn ----
+# The poll asks `git worktree list` once itself and createSession asks it again; the shim lets the first through and
+# clicks "deny" during the second, which is the only wait left between the poll's last check and the spawn.
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt" "$T_HOME/wt-new.calls" "$T_GH_CALLS" "$T_HOME/repos/ra"
+git init -q -b main "$T_HOME/repos/ra"
+( cd "$T_HOME/repos/ra" && git config user.email t@t && git config user.name t && echo x > f && git add f && git commit -qm init )
+t_gh_pr 1 feat/a "$A1"
+REALGIT="$(command -v git)"; mkdir -p "$T_TMP/gitshim"; : > "$T_TMP/gitshim/count"
+cat > "$T_TMP/gitshim/git" <<SHIM
+#!/usr/bin/env bash
+case "\$*" in *"worktree list"*)
+  echo x >> "$T_TMP/gitshim/count"
+  [ "\$(wc -l < "$T_TMP/gitshim/count")" -eq 2 ] && bash "$T_GH_DIR/on-spawn-wait" ;;
+esac
+exec "$REALGIT" "\$@"
+SHIM
+chmod +x "$T_TMP/gitshim/git"
+echo 2 > "$T_GH_DIR/delay"          # time to write the hook after the server is up
+PATH="$T_TMP/gitshim:$PATH" PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+deny_hook on-spawn-wait
+t_dash_wait_poll
+t_dash_stop
+assert_eq "$(t_wt_new_calls)" "" "a deny clicked while createSession was waiting: nothing starts"
+assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — not started" "and the log says so"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and the ledger does not say the PR was handled"
 t_end
