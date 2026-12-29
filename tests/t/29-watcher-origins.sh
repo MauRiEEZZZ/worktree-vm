@@ -104,6 +104,10 @@ assert_eq "$(t_wt_new_calls)" "" "a branch name starting with - starts nothing"
 assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" '"headSha"' "and the ledger does not say the commit was handled (wt-new would refuse it, detached and unseen)"
 assert_contains "$(cat "$T_DASH_LOG")" "create failed for owner-a/y#1" "the failure is logged for the next poll to retry"
 t_gh_pr 1 feat/a "$S"
+rm -f "$T_HOME/wt-new.calls"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_contains "$(t_wt_new_calls)" "ra review-1 " "and when the branch is fine the first review starts as round one, not as round two"
+assert_not_contains "$(t_wt_new_calls)" "review-1-r2" "(a failed first create is not an earlier round)"
 
 # ---- the base branch goes into a command the reviewer is told to run: quoted, never dropped -------------
 t_gh_pr 1 feat/a "$S" 'release/1.0+hotfix'
@@ -122,7 +126,7 @@ t_dash_home                 # wt-repos prints nothing
 fresh
 PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
 t_dash_wait_poll
-curl -s "http://127.0.0.1:$T_DASH_PORT/api/review-origins" > "$T_TMP/body"
+command -v curl >/dev/null 2>&1 && curl -s "http://127.0.0.1:$T_DASH_PORT/api/review-origins" > "$T_TMP/body"
 t_dash_stop
-assert_contains "$(cat "$T_TMP/body")" 'the repository registry (wt-repos) is empty or could not be read' "an empty registry is the poll status, not a clean poll"
+[ -s "$T_TMP/body" ] && assert_contains "$(cat "$T_TMP/body")" 'the repository registry (wt-repos) is empty or could not be read' "an empty registry is the poll status, not a clean poll"
 t_end

@@ -503,9 +503,12 @@ function readToggles() {
   // an entry that cannot be read makes the whole file unreadable (see validToggles)
   // JSON.parse keeps only the last of two equal keys, so a hand-edited {"o/x":"deny","o/x":"allow"} would lose
   // its deny without a word: a file with a repeated key (any case) is unreadable as a whole.
-  const keys = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"\s*:/g)].map(m => m[1].toLowerCase());
-  if (new Set(keys).size !== keys.length) return null;
-  try { const o = JSON.parse(raw); return ORIGINS.validToggles(o) ? o : null; } catch { return null; }
+  // (compared decoded: "owner\/repo" and "owner/repo" are the same key)
+  try {
+    const keys = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"\s*:/g)].map(m => JSON.parse(`"${m[1]}"`).toLowerCase());
+    if (new Set(keys).size !== keys.length) return null;
+    const o = JSON.parse(raw); return ORIGINS.validToggles(o) ? o : null;
+  } catch { return null; }
 }
 function effectiveRules() { const t = readToggles(); return t === null ? null : ORIGINS.mergeToggles(CONFIG_RULES.rules, t); }
 // Is this repository still allowed? Asked again just before the watcher acts (the calls in
@@ -697,7 +700,9 @@ async function pollReviewRequests() {
       // No head SHA (a gh hiccup) -> fall back to the old behaviour and skip a PR we
       // have already handled, rather than guessing that it moved and spawning twice.
       if (prev && (!headSha || prev.headSha === headSha)) continue;
-      const round = prev ? (prev.round || 1) + 1 : 1;
+      // an entry without a head SHA is a first review that failed to start (see the create-failed branch
+      // below), not an earlier round
+      const round = prev && prev.headSha ? (prev.round || 1) + 1 : 1;
       const since = prev && prev.headSha && prev.headSha !== headSha ? prev.headSha : null;
       if (since) console.log(`[pr-review] ${ledgerKey} moved ${since.slice(0, 8)} -> ${headSha.slice(0, 8)}, round ${round}`);
       // Dedup: don't duplicate a PR you already have a session for — but a repeat round
