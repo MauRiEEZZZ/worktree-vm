@@ -22,6 +22,7 @@ export WT_NO_LAUNCH=1
 
 GH_LOG="$T_TMP/gh.log"
 PR_OPEN="$T_TMP/pr-open"          # presence = "a PR exists for the branch"
+REVIEWER_LISTED="$T_TMP/reviewer-listed"   # content = logins GitHub lists as requested reviewers
 cat > "$T_STUBS/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
@@ -30,7 +31,12 @@ case "\$1 \$2" in
   "pr create") touch "$PR_OPEN"; echo "https://github.test/example-org/demo-repo/pull/77"; exit 0 ;;
   "pr view")   echo "https://github.test/example-org/demo-repo/pull/77"; exit 0 ;;
   "pr edit")   exit 0 ;;
-  "api")       exit 0 ;;
+  "api "*)     # the read-back after the review request: what GitHub lists on the PR
+               case "\$*" in
+                 *"-X POST"*) exit 0 ;;
+                 *requested_reviewers*) [ -f "$REVIEWER_LISTED" ] && cat "$REVIEWER_LISTED"; exit 0 ;;
+               esac
+               exit 0 ;;
 esac
 exit 0
 EOF
@@ -92,6 +98,7 @@ run_wt "wt-push demo feat-a" >/dev/null 2>&1
 
 # ---- wt-pr-draft: the happy path ---------------------------------------------
 : > "$GH_LOG"
+echo "Copilot" > "$REVIEWER_LISTED"   # GitHub's login for the requested Copilot reviewer
 printf 'body from the session\n' > "$T_TMP/body.md"
 OUT="$(run_wt "wt-pr-draft demo feat-a --title 'Show the rejection reason' --body-file $T_TMP/body.md")"
 GH="$(cat "$GH_LOG")"
@@ -102,6 +109,27 @@ assert_contains "$GH" "--body-file $T_TMP/body.md" "the body file reaches gh"
 assert_not_contains "$GH" "--fill" "an explicit title+body does not also get --fill"
 assert_contains "$GH" "--add-reviewer copilot-pull-request-reviewer[bot]" "the Copilot review is requested"
 assert_contains "$OUT" "https://github.test/example-org/demo-repo/pull/77" "the PR url is reported back"
+assert_contains "$OUT" "requested review from copilot-pull-request-reviewer[bot]" \
+  "a request that is on the PR is reported as requested"
+
+# ---- wt-pr-draft: a request GitHub accepts but does not register --------------
+# Where the Copilot review is not available, the request call exits 0 and the PR has
+# no requested reviewer. Reporting "requested" there made callers wait for nothing.
+rm -f "$PR_OPEN" "$REVIEWER_LISTED"
+OUT="$(run_wt "wt-pr-draft demo feat-a --title t --body-file $T_TMP/body.md")"
+assert_not_contains "$OUT" "requested review from" "an unregistered request is not reported as requested"
+assert_contains "$OUT" "did not register it" "it says GitHub did not register the request"
+assert_contains "$OUT" "https://github.test/example-org/demo-repo/pull/77" "the PR url is still reported"
+
+# another reviewer on the PR is not mistaken for the one asked for
+rm -f "$PR_OPEN"; echo "someone-else" > "$REVIEWER_LISTED"
+OUT="$(run_wt "wt-pr-draft demo feat-a --title t --body-file $T_TMP/body.md")"
+assert_not_contains "$OUT" "requested review from" "another requested reviewer does not count"
+
+# the full handle listed as-is counts too
+rm -f "$PR_OPEN"; echo "copilot-pull-request-reviewer[bot]" > "$REVIEWER_LISTED"
+OUT="$(run_wt "wt-pr-draft demo feat-a --title t --body-file $T_TMP/body.md")"
+assert_contains "$OUT" "requested review from" "the handle itself on the PR counts as registered"
 
 # ---- wt-pr-draft: never a second PR for the same branch ----------------------
 OUT="$(run_wt "wt-pr-draft demo feat-a")"
