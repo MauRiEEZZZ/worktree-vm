@@ -346,6 +346,9 @@ assert_eq "$(refused 'dashboard:
     - review-origin-model
 github:
   review_owner: owner-a')" "accepted" "a list item elsewhere whose text looks like the key is a value, not a key"
+assert_eq "$(refused 'github.review_owner: owner-a
+github.review_origins:
+  owner-a: deny')" "refused" "the dotted form of the key is read as the key it is, and refused, not skipped"
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
 FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"

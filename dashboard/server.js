@@ -427,8 +427,10 @@ async function createSession(body, allowed, forcedRef) {
   // If it's a PR in THIS repo, work on its existing branch (don't create a new feat/<name>).
   let existingBranch = '';
   if (!fromRef && ref && ref.kind === 'pr' && ref.repo.toLowerCase() === repos[key].toLowerCase()) {
-    const { out } = await gh(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'headRefName', '-q', '.headRefName']);
-    existingBranch = (out || '').trim();
+    // The watcher already read the head it checked: use that one, a second lookup that fails would start the
+    // session on a fresh branch off the default branch while the PR is recorded as reviewed.
+    if (ref.headRef) existingBranch = String(ref.headRef).trim();
+    else { const { out } = await gh(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'headRefName', '-q', '.headRefName']); existingBranch = (out || '').trim(); }
     // Git allows a branch in only one worktree; if it's already checked out, wt-new --branch
     // would fail silently and leave a broken metadata-only session. Fail clearly instead.
     if (existingBranch && await branchCheckedOut(key, existingBranch)) {
@@ -702,9 +704,11 @@ async function pollReviewRequests() {
       if (headErr || !headSha || !headRef) { lookupFailed++; console.error(`[pr-review] ${ledgerKey}: could not read the PR's head (${(headErr && headErr.message || 'empty answer').split('\n')[0]}) — not checked this poll`); continue; }
       const baseRef = (head.baseRefName || '').trim();   // what Codex reviews against
       const prev = seen[ledgerKey];
-      // No head SHA (a gh hiccup) -> fall back to the old behaviour and skip a PR we
-      // have already handled, rather than guessing that it moved and spawning twice.
-      if (prev && (!headSha || prev.headSha === headSha)) continue;
+      // Nothing to do for a PR we have already handled at this head.
+      if (prev && prev.headSha === headSha) continue;
+      // (a skip below must not carry the error of an earlier failed start: that would make the next real
+      // round look like round one again)
+      const { error: _err, errorAt: _errAt, ...prevOk } = prev || {};
       // an entry that records a failed start (an error, and no session of its own) is a first review that
       // never ran (see the create-failed branch below), not an earlier round
       const round = prev && !(prev.error && !prev.sid) ? (prev.round || 1) + 1 : 1;
@@ -719,7 +723,7 @@ async function pollReviewRequests() {
       if (ownerSid) {
         // checked BEFORE the ledger is written: a round that was only suppressed must still be owed
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
-        seen[ledgerKey] = { ...prev, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
+        seen[ledgerKey] = { ...prevOk, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
         if (since) {
           handOff(ownerSid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
           console.log(`[pr-review] ${ledgerKey}: new commits since ${since.slice(0, 8)} — handed to ${ownerSid} (round ${round})`);
@@ -737,7 +741,7 @@ async function pollReviewRequests() {
       const holder = await worktreeForBranch(key, headRef);
       if (holder) {
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
-        seen[ledgerKey] = { ...prev, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
+        seen[ledgerKey] = { ...prevOk, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
         const hsid = since ? sidOfWorktree(holder) : null;
         if (hsid) handOff(hsid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
         console.log(since
@@ -759,7 +763,7 @@ async function pollReviewRequests() {
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
-      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) }, () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number });
+      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) }, () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number, headRef });
       if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round, at: Date.now() }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${round})`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at

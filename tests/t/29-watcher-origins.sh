@@ -121,6 +121,14 @@ PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
 TASK="$(t_wt_new_calls | grep -o -- '--task-b64 [A-Za-z0-9+/=]*' | tail -1 | cut -d' ' -f2 | base64 -d)"
 assert_contains "$TASK" "--base 'origin/main;\$(touch x)'" "and one with shell syntax in it is a single quoted word"
 
+# ---- the session's own lookup of the branch fails: the branch the poll read is used ---------------------------
+t_gh_pr 1 feat/a "$S"
+printf '#!/usr/bin/env bash\nrm -f "$T_GH_DIR/pr-1.json"\n' > "$T_GH_DIR/on-create-lookup"
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_contains "$(t_wt_new_calls)" "--branch feat/a" "a failing second lookup does not start the session on a fresh branch off the default one"
+rm -f "$T_GH_DIR/on-create-lookup"; t_gh_pr 1 feat/a "$S"
+
 # ---- a PR whose head cannot be read is not checked, and the poll says so -------------------------------------
 t_dash_home "ra owner-a/y"
 rm -f "$T_GH_DIR/pr-1.json"       # gh pr view answers nothing useful

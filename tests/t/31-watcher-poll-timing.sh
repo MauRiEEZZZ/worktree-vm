@@ -79,4 +79,16 @@ t_dash_wait_poll
 t_dash_stop
 assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — nothing done" "a deny just before the branch-checked-out step does nothing"
 assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and the ledger does not say the commit was handled"
+
+# ---- a failed first start, then a skip, then new commits: the next round is round 2, not round 1 ------------------
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt" "$T_HOME/wt-new.calls" "$T_GH_CALLS" "$T_GH_DIR/delay"; mkdir -p "$T_HOME/.wt-meta"
+A1=1111111111111111111111111111111111111111; A2=2222222222222222222222222222222222222222
+printf '{"owner-a/y#1":{"error":"boom","errorAt":1,"at":1}}\n' > "$T_HOME/.wt-meta/review-seen.json"
+mkdir -p "$T_HOME/.wt-sessions"; printf '{"repo":"ra","name":"mine","sourceRepo":"owner-a/y","sourceNumber":1,"createdAt":1}\n' > "$T_HOME/.wt-sessions/ra--mine.json"
+t_gh_pr 1 feat/a "$A1"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll      # skipped: another session has the PR
+t_gh_pr 1 feat/a "$A2"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_contains "$(cat "$T_HOME/.wt-meta/review-seen.json")" '"round": 2' "after a failed first start and a skip, the next round is round 2"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json")" '"error"' "and the skipped entry no longer carries the old error"
 t_end
