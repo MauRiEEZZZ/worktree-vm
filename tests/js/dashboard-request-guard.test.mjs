@@ -48,7 +48,7 @@ async function withServer(fn) {
   writeFileSync(join(home, '.bashrc'), 'wt-repos() { echo "demo example-org/demo-repo"; }\n');
   const port = 20000 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], {
-    env: { ...process.env, HOME: home, PORT: String(port), PR_REVIEW_WATCH: '0', DIGEST: '0' },
+    env: { ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PORT: String(port), PR_REVIEW_WATCH: '0', DIGEST: '0' },
   });
   let out = '', err = '';
   child.stdout.on('data', (d) => (out += d));

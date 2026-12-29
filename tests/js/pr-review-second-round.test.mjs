@@ -36,7 +36,7 @@ echo '[]'
   const port = 20000 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], {
     env: {
-      ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, PORT: String(port),
+      ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PATH: `${bin}:${process.env.PATH}`, PORT: String(port),
       PR_REVIEW_OWNER: 'example-org', PR_REVIEW_DRYRUN: '1', PR_REVIEW_POLL_MS: '3600000', DIGEST: '0',
     },
   });

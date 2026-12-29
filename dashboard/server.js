@@ -101,6 +101,13 @@ function run(cmd, args, opts = {}) {
   });
 }
 function bashi(command) { return run('bash', ['-ic', command]); } // loads the wt-* helpers from ~/.bashrc
+// Start a wt-* helper (a function from the interactive shell's ~/.bashrc) detached, with its arguments
+// passed AS arguments. They used to be interpolated into the command line inside double quotes
+// (JSON.stringify), where bash still expands $(...) and backticks: a PR's branch name, which anyone
+// who can get a review requested on a PR chooses, ran as a command in the VM.
+function spawnWt(fn, args) { spawn('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], { detached: true, stdio: 'ignore' }).unref(); }
+// The same, waiting for the answer (the interactive shell is still what loads the wt-* functions).
+function bashiArgs(fn, args) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)]); }
 function gh(args) { return run('gh', args); }
 function slugify(s) {
   return (s || '').toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '')
@@ -279,13 +286,13 @@ async function currentBranch(dir) {   // the worktree's ACTUAL checked-out branc
 // which is how this once left every dashboard card without its pane text. The
 // ':' selects the session's current window/pane while '=' still pins the session
 // name exactly, so `foo` never resolves to `foo-review`.
-const paneTarget = sid => JSON.stringify(`=${sid}:`);
+const paneTarget = sid => `=${sid}:`;     // an argument, not part of a command line
 async function activity(sid) {
-  const { out } = await bashi(`tmux capture-pane -t ${paneTarget(sid)} -p 2>/dev/null`);
+  const { out } = await bashiArgs('tmux', ['capture-pane', '-t', paneTarget(sid), '-p']);
   return out.split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l.trim()).slice(-14).join('\n');
 }
 async function paneOf(sid) {   // raw pane (last ~40 lines, unfiltered) for working/recap detection
-  const { out } = await bashi(`tmux capture-pane -t ${paneTarget(sid)} -p 2>/dev/null`);
+  const { out } = await bashiArgs('tmux', ['capture-pane', '-t', paneTarget(sid), '-p']);
   return out.split('\n').slice(-40).join('\n');
 }
 async function prFor(repoFull, branch) {
@@ -465,15 +472,15 @@ async function createSession(body) {
     branch: existingBranch || `feat/${name}`, task, createdAt: Date.now(),
   });
   const b64 = Buffer.from(task || '', 'utf8').toString('base64');
-  let cmd = `wt-new ${key} ${JSON.stringify(name)} --agent ${agent}`;
-  if (auto) cmd += ' --auto';
-  if (denyPost) cmd += ' --deny-post';
-  if (model) cmd += ` --model ${model}`;
-  if (priority) cmd += ` --priority ${priority}`;
-  if (fromRef) cmd += ` --from ${JSON.stringify(fromRef)}`;
-  if (existingBranch) cmd += ` --branch ${JSON.stringify(existingBranch)}`;
-  if (task) cmd += ` --task-b64 ${b64}`;
-  spawn('bash', ['-ic', cmd], { detached: true, stdio: 'ignore' }).unref();
+  const args = [key, name, '--agent', agent];
+  if (auto) args.push('--auto');
+  if (denyPost) args.push('--deny-post');
+  if (model) args.push('--model', model);
+  if (priority) args.push('--priority', priority);
+  if (fromRef) args.push('--from', fromRef);
+  if (existingBranch) args.push('--branch', existingBranch);
+  if (task) args.push('--task-b64', b64);
+  spawnWt('wt-new', args);
   return { id: sid, repo: key, name, agent, status: 'starting', branch: existingBranch || `feat/${name}` };
 }
 
@@ -740,8 +747,7 @@ async function runDigest() {
 async function removeSession(sid, force) {
   const parts = splitSid(sid);
   if (!parts) return { error: 'invalid session id' };
-  const cmd = `wt-rm ${parts.key} ${JSON.stringify(parts.name)}${force ? ' -f' : ''}`;
-  const { err, errOut } = await bashi(cmd);
+  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])]);
   // strip the interactive-bash-without-tty noise so only the real git message shows
   const clean = (errOut || '').split('\n')
     .filter(l => !/terminal process group|no job control/i.test(l)).join('\n').trim();
@@ -844,11 +850,11 @@ async function restoreSession(sid) {
     if (!branch) branch = `feat/${name}`;
   }
   if (await branchCheckedOut(key, branch)) return { error: `branch ${branch} is already checked out in another session` };
-  let cmd = `wt-restore ${key} ${JSON.stringify(name)} --branch ${JSON.stringify(branch)} --agent ${agent}`;
-  if (model) cmd += ` --model ${model}`;
-  if (auto) cmd += ' --auto';
-  if (denyPost) cmd += ' --deny-post';
-  spawn('bash', ['-ic', cmd], { detached: true, stdio: 'ignore' }).unref();
+  const rargs = [key, name, '--branch', branch, '--agent', agent];
+  if (model) rargs.push('--model', model);
+  if (auto) rargs.push('--auto');
+  if (denyPost) rargs.push('--deny-post');
+  spawnWt('wt-restore', rargs);
   // move the tombstone back to active metadata (so it shows in the session list again)
   if (m) { try { delete m.deletedAt; m.restoredAt = Date.now(); fs.writeFileSync(path.join(META_DIR, sid + '.json'), JSON.stringify(m, null, 2)); fs.unlinkSync(path.join(ARCHIVE_DIR, sid + '.json')); } catch {} }
   else { try { writeMeta(sid, { repo: key, name, agent, model, auto, denyPost, priority: 'p2', branch, createdAt: Date.now(), restoredAt: Date.now() }); } catch {} }
@@ -951,7 +957,7 @@ const server = http.createServer(async (req, res) => {
       const sid = decodeURIComponent(p.split('/')[3]);
       const parts = splitSid(sid);
       if (!parts) return send(res, 400, { error: 'invalid session id' });
-      spawn('bash', ['-ic', `wt-resume ${parts.key} ${JSON.stringify(parts.name)}`], { detached: true, stdio: 'ignore' }).unref();
+      spawnWt('wt-resume', [parts.key, parts.name]);
       return send(res, 202, { id: sid, status: 'starting' });
     }
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/priority$/.test(p)) {
@@ -983,7 +989,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const model = (typeof body.model === 'string' && /^[a-z0-9._-]*$/i.test(body.model)) ? (body.model || 'default') : null;
       if (model === null) return send(res, 400, { error: 'invalid model alias' });
-      spawn('bash', ['-ic', `wt-model ${parts.key} ${JSON.stringify(parts.name)} ${JSON.stringify(model)}`], { detached: true, stdio: 'ignore' }).unref();
+      spawnWt('wt-model', [parts.key, parts.name, model]);
       return send(res, 202, { id: sid, model: model === 'default' ? '' : model, status: 'relaunching' });
     }
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/review$/.test(p)) {
@@ -995,7 +1001,7 @@ const server = http.createServer(async (req, res) => {
       const scope = ['committed', 'working', 'all'].includes(body.scope) ? body.scope : 'working';
       if (fs.existsSync(path.join(WT_TREES, parts.key, parts.name + '-review')))
         return send(res, 409, { error: 'a review session is already running; clean it up first' });
-      spawn('bash', ['-ic', `wt-review ${parts.key} ${JSON.stringify(parts.name)} --scope ${scope}`], { detached: true, stdio: 'ignore' }).unref();
+      spawnWt('wt-review', [parts.key, parts.name, '--scope', scope]);
       return send(res, 202, { id: sid, reviewOf: sid, scope, status: 'starting' });
     }
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/ide$/.test(p)) {
@@ -1007,12 +1013,12 @@ const server = http.createServer(async (req, res) => {
       const other = Object.keys(tmux).find(n => n.startsWith('ide-') && n !== 'ide-' + sid);
       if (other) return send(res, 409, { error: `Another IDE backend is running (${other.replace(/^ide-/, '')}); stop that one first` });
       // non-blocking: start the backend detached; the connect link appears in the poll (s.ide) ~30-90s later
-      spawn('bash', ['-ic', `wt-ide ${parts.key} ${JSON.stringify(parts.name)}`], { detached: true, stdio: 'ignore' }).unref();
+      spawnWt('wt-ide', [parts.key, parts.name]);
       return send(res, 202, { id: sid, status: 'starting' });
     }
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/ide\/stop$/.test(p)) {
       const sid = decodeURIComponent(p.split('/')[3]);
-      await bashi(`tmux kill-session -t ${JSON.stringify('=ide-' + sid)}`);
+      await bashiArgs('tmux', ['kill-session', '-t', '=ide-' + sid]);
       return send(res, 200, { ok: true });
     }
     if (req.method === 'DELETE' && p.startsWith('/api/sessions/')) {
@@ -1023,11 +1029,13 @@ const server = http.createServer(async (req, res) => {
     send(res, 404, { error: 'not found' });
   } catch (e) { send(res, 500, { error: String(e && e.message || e) }); }
 });
-server.listen(PORT, '127.0.0.1', () => console.log(`wt-dashboard on http://127.0.0.1:${PORT}`));
+// PORT=0 lets the OS pick a free port (tests do); the log line carries the one actually bound.
+server.listen(PORT, '127.0.0.1', () => console.log(`wt-dashboard on http://127.0.0.1:${server.address().port}`));
 if (PR_REVIEW_WATCH && PR_REVIEW_OWNER) {
   console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, owner ${PR_REVIEW_OWNER}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
-  pollReviewRequests();
-  setInterval(pollReviewRequests, PR_REVIEW_POLL_MS);
+  const tick = () => pollReviewRequests().finally(() => console.log('[pr-review] poll done'));
+  tick();
+  setInterval(tick, PR_REVIEW_POLL_MS);
 } else if (PR_REVIEW_WATCH) {
   console.log('wt-dashboard PR-review watcher: off (set github.review_owner in the config to enable)');
 }
