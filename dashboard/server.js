@@ -413,12 +413,12 @@ async function createSession(body, allowed, forcedRef) {
   const promptText = (body.prompt || '').trim();
   let task = promptText;
   let name = body.name && slugify(body.name);
+  // The repo key is looked up again here, after the caller's checks: if it now names another repository
+  // (a config edit during the poll) the PR that was checked is not this one.
+  if (forcedRef && repos[key].toLowerCase() !== String(forcedRef.repo).toLowerCase()) return { error: `repo ${key} no longer maps to ${forcedRef.repo}` };
   // The caller that already knows which PR this is (the watcher, which checked its origin) says so;
   // otherwise the first GitHub URL in the prompt is the reference, which is only right when the
   // prompt is the user's own: a PR title written by someone else can carry any link.
-  // the repo key is looked up again here, after the caller's checks: if it now names another repository
-  // (a config edit during the poll) the PR that was checked is not this one
-  if (forcedRef && repos[key].toLowerCase() !== String(forcedRef.repo).toLowerCase()) return { error: `repo ${key} no longer maps to ${forcedRef.repo}` };
   const ref = forcedRef || parseGitHubRef(promptText);    // URL is reference/context + naming only
   let title = '';
   if (ref) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
@@ -666,6 +666,7 @@ async function pollReviewRequests() {
     const truncated = prs.length >= REVIEW_SEARCH_LIMIT;
     if (truncated) console.error(`[pr-review] search returned the limit (${REVIEW_SEARCH_LIMIT}) — results may be incomplete`);
     const unlisted = new Map();
+    let lookupFailed = 0;               // PRs whose head could not be read this poll
     const seen = readSeen();
     const existing = existingSessionPrs();            // PRs already worked on (by metadata)
     for (const pr of prs) {
@@ -690,19 +691,23 @@ async function pollReviewRequests() {
       // after the author pushed fixes and re-requested review, the PR came back in
       // this very search and was skipped forever, so round two never started
       // (measured 2026-09-03; two PRs sat waiting).
-      const { out: hj } = await gh(['pr', 'view', String(pr.number), '--repo', pr.repository.nameWithOwner,
+      const { out: hj, err: headErr } = await gh(['pr', 'view', String(pr.number), '--repo', pr.repository.nameWithOwner,
         '--json', 'headRefName,headRefOid,baseRefName']);
       let head = {}; try { head = JSON.parse(hj || '{}'); } catch {}
       const headRef = (head.headRefName || '').trim();
       const headSha = (head.headRefOid || '').trim();
+      // A PR whose head could not be read is not checked at all: a handled PR would be skipped as "no new
+      // commits" (a rate limit looks like a quiet day) and a new one would start on a fresh branch, not on
+      // the PR. Counted, so the poll's status says so.
+      if (headErr || !headSha || !headRef) { lookupFailed++; console.error(`[pr-review] ${ledgerKey}: could not read the PR's head (${(headErr && headErr.message || 'empty answer').split('\n')[0]}) — not checked this poll`); continue; }
       const baseRef = (head.baseRefName || '').trim();   // what Codex reviews against
       const prev = seen[ledgerKey];
       // No head SHA (a gh hiccup) -> fall back to the old behaviour and skip a PR we
       // have already handled, rather than guessing that it moved and spawning twice.
       if (prev && (!headSha || prev.headSha === headSha)) continue;
-      // an entry without a head SHA is a first review that failed to start (see the create-failed branch
-      // below), not an earlier round
-      const round = prev && prev.headSha ? (prev.round || 1) + 1 : 1;
+      // an entry that records a failed start (an error, and no session of its own) is a first review that
+      // never ran (see the create-failed branch below), not an earlier round
+      const round = prev && !(prev.error && !prev.sid) ? (prev.round || 1) + 1 : 1;
       const since = prev && prev.headSha && prev.headSha !== headSha ? prev.headSha : null;
       if (since) console.log(`[pr-review] ${ledgerKey} moved ${since.slice(0, 8)} -> ${headSha.slice(0, 8)}, round ${round}`);
       // Dedup: don't duplicate a PR you already have a session for — but a repeat round
@@ -765,7 +770,7 @@ async function pollReviewRequests() {
     }
     UNLISTED = unlisted;
     // a cut-off search is a poll that may have missed something: the panel says so
-    POLL = { at: Date.now(), error: truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : null };
+    POLL = { at: Date.now(), error: lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : null };
   } catch (e) { POLL = { at: Date.now(), error: String((e && e.message) || e) }; console.error('[pr-review] poll error:', (e && e.message) || e); }
 }
 
@@ -815,7 +820,7 @@ async function runDigest() {
 async function removeSession(sid, force) {
   const parts = splitSid(sid);
   if (!parts) return { error: 'invalid session id' };
-  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])], { timeout: 10 * 60 * 1000 });   // a long delete must be allowed to finish: killing it halfway leaves a worktree without its session, or the reverse
+  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])], { timeout: 0 });   // no limit: killing a long delete halfway (the timeout also closes its output, so its next write kills it) leaves a worktree without its session, or the reverse
   // strip the interactive-bash-without-tty noise so only the real git message shows
   const clean = (errOut || '').split('\n')
     .filter(l => !/terminal process group|no job control/i.test(l)).join('\n').trim();

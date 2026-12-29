@@ -121,6 +121,18 @@ PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
 TASK="$(t_wt_new_calls | grep -o -- '--task-b64 [A-Za-z0-9+/=]*' | tail -1 | cut -d' ' -f2 | base64 -d)"
 assert_contains "$TASK" "--base 'origin/main;\$(touch x)'" "and one with shell syntax in it is a single quoted word"
 
+# ---- a PR whose head cannot be read is not checked, and the poll says so -------------------------------------
+t_dash_home "ra owner-a/y"
+rm -f "$T_GH_DIR/pr-1.json"       # gh pr view answers nothing useful
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+t_dash_wait_poll
+command -v curl >/dev/null 2>&1 && curl -s "http://127.0.0.1:$T_DASH_PORT/api/review-origins" > "$T_TMP/body"
+t_dash_stop
+assert_eq "$(t_wt_new_calls)" "" "no session starts for a PR whose head could not be read (it would not be on the PR's branch)"
+[ -s "$T_TMP/body" ] && assert_contains "$(cat "$T_TMP/body")" '1 PR(s) could not be checked' "and the poll status says how many could not be checked"
+t_gh_pr 1 feat/a "$S"
+
 # ---- the repository registry cannot be read: the poll says so, it does not look like a success -----------------
 t_dash_home                 # wt-repos prints nothing
 fresh
