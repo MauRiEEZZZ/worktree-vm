@@ -94,4 +94,14 @@ command -v curl >/dev/null 2>&1 && {
   assert_eq "$(ls "$T_HOME/.wt-sessions")" "ra--hello-there.json" "named from the prompt, not from a ref in the body (and nothing written outside the sessions directory)"
   assert_not_contains "$(cat "$T_HOME/.wt-sessions/ra--hello-there.json")" "escaped" "and the body's ref is nowhere in its metadata"
 }
+
+# ---- a head branch that git would read as an option: nothing is recorded as started -----------------
+t_gh_search '[{"number":1,"url":"https://github.com/owner-a/y/pull/1","title":"t1","repository":{"nameWithOwner":"owner-a/y"}}]'
+t_gh_pr 1 "--upload-pack=x" "$S"
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+assert_eq "$(t_wt_new_calls)" "" "a branch name starting with - starts nothing"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" '"headSha"' "and the ledger does not say the commit was handled (wt-new would refuse it, detached and unseen)"
+assert_contains "$(cat "$T_DASH_LOG")" "create failed for owner-a/y#1" "the failure is logged for the next poll to retry"
+t_gh_pr 1 feat/a "$S"
 t_end

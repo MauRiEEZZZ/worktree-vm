@@ -105,14 +105,16 @@ function run(cmd, args, opts = {}) {
       (err, stdout, stderr) => resolve({ err, out: (stdout || '').toString(), errOut: (stderr || '').toString() }));
   });
 }
-function bashi(command) { return run('bash', ['-ic', command]); } // loads the wt-* helpers from ~/.bashrc
+// SIGKILL on timeout: an interactive bash ignores SIGTERM, so a hung ~/.bashrc or wt-* helper would
+// outlive the timeout and, with polls no longer overlapping, stall the watcher for good.
+function bashi(command) { return run('bash', ['-ic', command], { killSignal: 'SIGKILL' }); } // loads the wt-* helpers from ~/.bashrc
 // Start a wt-* helper (a function from the interactive shell's ~/.bashrc) detached, with its arguments
 // passed AS arguments. They used to be interpolated into the command line inside double quotes
 // (JSON.stringify), where bash still expands $(...) and backticks: a PR's branch name, which anyone
 // who can get a review requested on a PR chooses, ran as a command in the VM.
 function spawnWt(fn, args) { spawn('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], { detached: true, stdio: 'ignore' }).unref(); }
 // The same, waiting for the answer (the interactive shell is still what loads the wt-* functions).
-function bashiArgs(fn, args) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)]); }
+function bashiArgs(fn, args) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], { killSignal: 'SIGKILL' }); }
 function gh(args) { return run('gh', args); }
 function slugify(s) {
   return (s || '').toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '')
@@ -414,6 +416,9 @@ async function createSession(body, allowed, forcedRef) {
   // The caller that already knows which PR this is (the watcher, which checked its origin) says so;
   // otherwise the first GitHub URL in the prompt is the reference, which is only right when the
   // prompt is the user's own: a PR title written by someone else can carry any link.
+  // the repo key is looked up again here, after the caller's checks: if it now names another repository
+  // (a config edit during the poll) the PR that was checked is not this one
+  if (forcedRef && repos[key].toLowerCase() !== String(forcedRef.repo).toLowerCase()) return { error: `repo ${key} no longer maps to ${forcedRef.repo}` };
   const ref = forcedRef || parseGitHubRef(promptText);    // URL is reference/context + naming only
   let title = '';
   if (ref) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
@@ -453,6 +458,9 @@ async function createSession(body, allowed, forcedRef) {
   }
   const sid = sidOf(key, name);
   if (fs.existsSync(path.join(WT_TREES, key, name))) return { error: 'session already exists' };
+  // wt-new refuses a branch name that starts with '-' (git would read it as an option), but it runs
+  // detached with its output discarded: refuse here, before anything is recorded as started.
+  if ((existingBranch && existingBranch.startsWith('-')) || (fromRef && String(fromRef).startsWith('-'))) return { error: `refusing a branch name that starts with '-': ${existingBranch || fromRef}` };
   if (allowed && !allowed()) return { error: 'origin denied while the session was being prepared', denied: true };
   writeMeta(sid, {
     repo: key, name, agent, auto, denyPost, priority: priority || 'p2', sourceUrl: ref ? ref.url : null, sourceRepo: ref ? ref.repo : null,
@@ -609,7 +617,7 @@ function reviewPrompt(pr, repoFull, since, baseRef) {
     // lib/wt/codex-review.sh drops stray arguments, falls back to the repo's real
     // default branch when the base is missing, and says on its first line whether
     // Codex ran — so a run that failed cannot be reported as a clean one.
-    `Also get an INDEPENDENT second opinion from Codex on the same diff. Run EXACTLY this command, with nothing appended to it: bash ${CODEX_REVIEW}${baseRef ? ` --base origin/${baseRef}` : ''}${PR_REVIEW_CODEX_MODEL ? ` --model ${PR_REVIEW_CODEX_MODEL}` : ''}  Its first line tells you whether Codex ran (CODEX SECOND OPINION: ran / NOTHING TO REVIEW / DID NOT RUN); only 'ran' is a Codex opinion. On DID NOT RUN, say so in your report rather than silently reviewing alone, and never write that Codex found nothing. The helper wraps the first-class 'codex review' subcommand; do NOT look for codex MCP tools (codex no longer serves MCP) and do not fall back to 'codex exec'.`,
+    `Also get an INDEPENDENT second opinion from Codex on the same diff. Run EXACTLY this command, with nothing appended to it: bash ${CODEX_REVIEW}${baseRef && /^[A-Za-z0-9._\/-]+$/.test(baseRef) ? ` --base origin/${baseRef}` : ''}${PR_REVIEW_CODEX_MODEL ? ` --model ${PR_REVIEW_CODEX_MODEL}` : ''}  Its first line tells you whether Codex ran (CODEX SECOND OPINION: ran / NOTHING TO REVIEW / DID NOT RUN); only 'ran' is a Codex opinion. On DID NOT RUN, say so in your report rather than silently reviewing alone, and never write that Codex found nothing. The helper wraps the first-class 'codex review' subcommand; do NOT look for codex MCP tools (codex no longer serves MCP) and do not fall back to 'codex exec'.`,
     // A configured slug can go stale between codex releases. Through the helper a refused
     // model is no longer a codex usage error the reviewer reads raw: it arrives as
     // "DID NOT RUN: codex review exited N" with codex's stderr underneath. Tell the
