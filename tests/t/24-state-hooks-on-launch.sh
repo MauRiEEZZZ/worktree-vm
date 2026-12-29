@@ -109,16 +109,27 @@ last_launch >/dev/null
 assert_contains "$(tail -n1 "$META/demo--plain.events.jsonl")" '{"v":1,"event":"launch"' "the launch line starts on its own line"
 gone demo--plain
 
-# two resumes at once log one launch: the second finds the session running
-printf '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then sleep 1; echo "2.1.358 (Claude Code)"; exit 0; fi\nsleep 20\n' > "$T_STUBS/claude"
-BEFORE="$(grep -c '"event":"launch"' "$META/demo--plain.events.jsonl")"
+# two launches at once log one: the second finds the session running. The stub
+# says when the first holds the lock (it is asked its version inside it).
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then : > "%s/asked"; sleep 1; echo "2.1.358 (Claude Code)"; exit 0; fi\nsleep 20\n' "$T_TMP" > "$T_STUBS/claude"
+asked() { for _ in $(seq 100); do [ -e "$T_TMP/asked" ] && return; sleep 0.1; done; }
+launches() { grep -c '"event":"launch"' "$META/$1.events.jsonl"; }
+BEFORE="$(launches demo--plain)"; rm -f "$T_TMP/asked"
 run_wt "wt-resume demo plain" >/dev/null 2>&1 &
-sleep 0.3
+asked
 OUT="$(run_wt "wt-resume demo plain" 2>&1)"
 wait
-assert_eq "$(grep -c '"event":"launch"' "$META/demo--plain.events.jsonl")" "$((BEFORE + 1))" "one launch line for two resumes"
+assert_eq "$(launches demo--plain)" "$((BEFORE + 1))" "one launch line for two resumes"
 assert_contains "$OUT" "already running" "the second attaches"
 gone demo--plain
+rm -f "$T_TMP/asked"
+run_wt "wt-new demo twice" >/dev/null 2>&1 &
+asked
+OUT="$(run_wt "wt-resume demo twice" 2>&1)"
+wait
+assert_eq "$(launches demo--twice)" 1 "a resume during wt-new logs no second launch"
+assert_contains "$OUT" "already running" "and finds the session"
+gone demo--twice
 t_use_stubs claude
 
 # a lock that cannot be opened stops no launch

@@ -67,7 +67,6 @@ the current session.
 | `StopFailure` | main | `failed`; nothing pending |
 | `Interrupt` | main | `interrupted`, with `reason` as `stateReason` (`permission_denied` shows as *denied*, the others as *stopped*); nothing pending |
 | `SubagentStop`, or `Stop`/`SessionEnd` with `agent_id` | | the turn is unchanged; that agent's prompts are gone |
-| `SubagentStop` | the main turn had already ended, nothing left open | how that turn ended, not the `working` an approval left |
 | `SessionEnd` | main, `reason` `clear` or `resume` | unchanged; the next `SessionStart` continues |
 | `SessionEnd` | main, any other reason | `ended` |
 | `Notification` | | unchanged |
@@ -111,6 +110,9 @@ Read the last lines against the table above.
   can clear a prompt early.
 - A turn that goes on after `Stop` without a new prompt (another `Stop` hook
   blocks the stop) reads as `finished` until the next event that changes state.
+- A permission approved for a background agent after the main `Stop` leaves the
+  card on `working` until the main session's next event. Observed: a finished
+  background agent starts a new main turn, which ends in `Stop`.
 - A background subagent outlives the main turn, and the main session's `Stop`,
   `Interrupt` and `UserPromptSubmit` clear **every** pending prompt. A
   background agent's prompt can so disappear from the card (`finished` or

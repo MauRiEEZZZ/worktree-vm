@@ -51,3 +51,16 @@ _wt_state_prepare() {  # $1=sid
 _wt_state_rm() {  # $1=sid
   rm -f "$WT_META/$1.events.jsonl" "$WT_META/$1.hooks.json" "$WT_META/$1.hooks.json.tmp" "$WT_META/$1.launchlock" 2>/dev/null
 }
+
+# The lock file a launch holds (as fd 9) from "is it running?" to new-session: a
+# second launch would log a launch of its own that no process carries. Prints
+# /dev/null when there is no lock to be had: it never stops a launch.
+_wt_launch_lockfile() {  # $1=sid
+  local lock="$WT_META/$1.launchlock"
+  mkdir -p "$WT_META" 2>/dev/null
+  ( : >>"$lock" ) 2>/dev/null || lock=/dev/null
+  echo "$lock"
+}
+_wt_launch_wait() {  # $1=sid $2=lock file, open as fd 9
+  [ "$2" = /dev/null ] || flock -w 30 9 || echo "warning: $1: another launch holds the lock; going on" >&2
+}

@@ -680,7 +680,7 @@ Two pieces, both independent of every choice above, both testable with the exist
 ### 1. State from hooks
 
 Install the Claude Code hooks, append one JSON line per event per session, and have the
-dashboard read that instead of `paneState` for the vendors that have hooks.
+dashboard read that instead of the pane (`paneState`, now `paneWorking`) for the vendors that have hooks.
 
 **Where the hook configuration lives matters, and the obvious places are wrong.**
 The core cannot rely on user-level settings surviving: an overlay's post-provision hook may
