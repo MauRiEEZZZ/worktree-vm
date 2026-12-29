@@ -130,6 +130,21 @@ test('a background agent that ends gives the ended turn back', () => {
   walk([...begin(), [ev('Stop'), 'finished'], [prompt(), 'working'], [ev('SubagentStop', A), 'working']]);
 });
 
+test('two elicitations need two answers; an agent takes its own with it', () => {
+  const one = { mcp_server_name: 'demo', elicitation_id: 'e1' }, two = { mcp_server_name: 'demo', elicitation_id: 'e2' };
+  walk([...begin(), [ev('Elicitation', one), 'waiting: question'], [ev('Elicitation', two), 'waiting: question'],
+    [ev('ElicitationResult', one), 'waiting: question'], [ev('ElicitationResult', two), 'working']]);
+  walk([...begin(), [ev('Elicitation', { ...one, ...A }), 'waiting: question'], [ev('SubagentStop', A), 'working']]);
+  // an answer without the id still closes one
+  walk([...begin(), [ev('Elicitation', one), 'waiting: question'], [ev('ElicitationResult', { mcp_server_name: 'demo' }), 'working']]);
+});
+
+test('only the approved agent ending gives the ended turn back', () => {
+  const B = { agent_id: 'b1' };
+  walk([...begin(), [ev('Stop'), 'finished'], [ask('Bash', A), 'waiting: permission'], [done('Bash', A), 'working'],
+    [ev('SubagentStop', B), 'working'], [ev('SubagentStop', A), 'finished']]);
+});
+
 test('the events that end a wait leave nothing pending', () => {
   // a prompt left behind would keep the next, unrelated prompt from clearing
   const fresh = [[ask('Read'), 'waiting: permission'], [done('Read'), 'working']];

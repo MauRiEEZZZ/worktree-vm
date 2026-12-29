@@ -109,6 +109,18 @@ last_launch >/dev/null
 assert_contains "$(tail -n1 "$META/demo--plain.events.jsonl")" '{"v":1,"event":"launch"' "the launch line starts on its own line"
 gone demo--plain
 
+# two resumes at once log one launch: the second finds the session running
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then sleep 1; echo "2.1.358 (Claude Code)"; exit 0; fi\nsleep 20\n' > "$T_STUBS/claude"
+BEFORE="$(grep -c '"event":"launch"' "$META/demo--plain.events.jsonl")"
+run_wt "wt-resume demo plain" >/dev/null 2>&1 &
+sleep 0.3
+OUT="$(run_wt "wt-resume demo plain" 2>&1)"
+wait
+assert_eq "$(grep -c '"event":"launch"' "$META/demo--plain.events.jsonl")" "$((BEFORE + 1))" "one launch line for two resumes"
+assert_contains "$OUT" "already running" "the second attaches"
+gone demo--plain
+t_use_stubs claude
+
 # a resume that cannot install the hooks must not leave the previous launch's log
 mkdir -p "$META/demo--plain.hooks.json.tmp"
 run_wt "wt-resume demo plain" >/dev/null 2>&1

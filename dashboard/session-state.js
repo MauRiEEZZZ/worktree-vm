@@ -36,7 +36,8 @@ function reduce(entries) {
   const pending = new Map();             // "<agent> <tool>" -> open permission prompts
   let turn = 'starting';                 // the last state that was not a wait,
   let turnReason = null;                 // with its reason
-  let elicited = false;                  // an open elicitation has no prompt to count
+  const asked = new Map();               // "<agent> <elicitation>" -> open elicitations (no prompt to count)
+  const resumed = new Set();             // background agents approved after the main turn ended
 
   let ended = null;                      // how the main turn ended, until the next one
 
@@ -45,12 +46,15 @@ function reduce(entries) {
     else if (BUSY.has(s.state)) s.waitingSince = ts;
     s.state = state;
     s.stateReason = reason;
-    if (!state.startsWith('waiting')) { turn = state; turnReason = reason; elicited = false; }
+    if (!state.startsWith('waiting')) { turn = state; turnReason = reason; }
   };
   const keyOf = e => `${e.agent_id || ''} ${e.tool_name || ''}`;
   const waitingFor = () => [...pending.keys()].some(k => !QUESTION_TOOLS.has(k.split(' ')[1])) ? 'waiting: permission' : 'waiting: question';
   // one wait is over: another may still be open
-  const answered = ts => set(pending.size ? waitingFor() : elicited ? 'waiting: question' : 'working', ts);
+  const answered = ts => set(pending.size ? waitingFor() : asked.size ? 'waiting: question' : 'working', ts);
+  const askKey = e => `${e.agent_id || ''} ${e.elicitation_id || e.mcp_server_name || ''}`;
+  // a new turn, or none: nothing stays open
+  const clearOpen = () => { pending.clear(); asked.clear(); resumed.clear(); };
 
   for (const e of entries.slice(at + 1)) {
     if (e.launch !== launch.launch || e.event === 'launch') continue;
@@ -62,7 +66,7 @@ function reduce(entries) {
       s.transcriptPath = e.transcript_path || s.transcriptPath;
       s.lastEventTs = e.ts;
       // compaction can happen in the middle of a turn
-      if (e.source !== 'compact') { pending.clear(); ended = null; set('finished', e.ts); }
+      if (e.source !== 'compact') { clearOpen(); ended = null; set('finished', e.ts); }
       continue;
     }
     if (s.sessionId === null && main) s.sessionId = e.session_id || null;
@@ -71,7 +75,7 @@ function reduce(entries) {
 
     switch (e.event) {
       case 'UserPromptSubmit':
-        if (main) { pending.clear(); ended = null; set('working', e.ts); }
+        if (main) { clearOpen(); ended = null; set('working', e.ts); }
         break;
       case 'PermissionRequest':
         pending.set(keyOf(e), (pending.get(keyOf(e)) || 0) + 1);
@@ -82,18 +86,23 @@ function reduce(entries) {
         if (QUESTION_TOOLS.has(e.tool_name)) set('waiting: question', e.ts);
         break;
       case 'Elicitation':
-        elicited = true;
+        asked.set(askKey(e), (asked.get(askKey(e)) || 0) + 1);
         set('waiting: question', e.ts);
         break;
-      case 'ElicitationResult':
-        elicited = false;
+      case 'ElicitationResult': {
+        // without a matching id (it is optional), this agent's oldest one is answered
+        const key = asked.has(askKey(e)) ? askKey(e) : [...asked.keys()].find(k => k.startsWith(`${e.agent_id || ''} `));
+        const n = asked.get(key);
+        if (n > 1) asked.set(key, n - 1); else asked.delete(key);
         answered(e.ts);
         break;
+      }
       case 'PostToolUse':
       case 'PostToolUseFailure':
       case 'PermissionDenied': {
         const key = keyOf(e), n = pending.get(key);
         if (n) { if (n > 1) pending.set(key, n - 1); else pending.delete(key); }
+        if (n && !main && ended) resumed.add(e.agent_id);
         if (n ? !pending.size : QUESTION_TOOLS.has(e.tool_name) && e.event !== 'PermissionDenied') answered(e.ts);
         else if (n) set(waitingFor(), e.ts);
         break;
@@ -104,26 +113,29 @@ function reduce(entries) {
       case 'SubagentStop': {
         if (!main) {
           let had = false;
-          for (const key of [...pending.keys()]) if (key.startsWith(`${e.agent_id} `)) { pending.delete(key); had = true; }
+          for (const open of [pending, asked]) {
+            for (const key of [...open.keys()]) if (key.startsWith(`${e.agent_id} `)) { open.delete(key); had = true; }
+          }
           // the turn is not the subagent's to end
           if (had && pending.size) set(waitingFor(), e.ts);
-          else if (had && elicited) set('waiting: question', e.ts);
+          else if (had && asked.size) set('waiting: question', e.ts);
           else if (had) set(turn, e.ts, turnReason);
-          // a background agent's approved prompt made the card say working
-          if (e.event === 'SubagentStop' && ended && !pending.size && !elicited && s.state === 'working') set(ended.state, e.ts, ended.reason);
+          // the last approved background agent is gone: its approval had made the card say working
+          if (e.event === 'SubagentStop' && resumed.delete(e.agent_id) && !resumed.size && !pending.size && !asked.size
+            && s.state === 'working') set(ended.state, e.ts, ended.reason);
         } else if (e.event === 'Stop' || e.event === 'StopFailure') {
-          pending.clear();
+          clearOpen();
           set(e.event === 'Stop' ? 'finished' : 'failed', e.ts);
           ended = { state: s.state, reason: null };
         } else if (e.event === 'SessionEnd' && e.reason !== 'clear' && e.reason !== 'resume') {
-          pending.clear();
+          clearOpen();
           set('ended', e.ts);
         }
         break;
       }
       case 'Interrupt':
         if (main) {
-          pending.clear();
+          clearOpen();
           set('interrupted', e.ts, e.reason || null);
           ended = { state: s.state, reason: s.stateReason };
         }

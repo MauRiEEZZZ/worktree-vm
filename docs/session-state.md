@@ -111,8 +111,11 @@ Read the last lines against the table above.
   can clear a prompt early.
 - A turn that goes on after `Stop` without a new prompt (another `Stop` hook
   blocks the stop) reads as `finished` until the next event that changes state.
-- A background subagent outlives the main turn. A prompt it opened *before* the
-  main `Stop` disappears from the card with that `Stop`.
+- A background subagent outlives the main turn, and the main session's `Stop`,
+  `Interrupt` and `UserPromptSubmit` clear **every** pending prompt. A
+  background agent's prompt can so disappear from the card (`finished` or
+  `working`) while it still waits for a person, for example when another
+  background agent finishes and starts a new main turn.
 - A sandboxed command's network prompt sends only a `Notification`: the card
   stays `working`.
 - A prompt that never reaches Claude (blocked by another hook, or Esc while
