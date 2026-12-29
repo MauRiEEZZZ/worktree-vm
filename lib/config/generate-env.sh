@@ -130,7 +130,14 @@ if [ -f "$CONFIG_FILE" ]; then
   done < <(awk '
     # Inside the block only blank lines, comments and exactly "    origin: value" are accepted;
     # anything else is refused, because the flattener would read it as something no rule matches.
-    /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*(#.*)?$/ { inb = 1; next }
+    /^[^ \t#]/ { top = $0; sub(/:.*$/, "", top); inb = 0; next }       # a top-level key
+    # The flattener reads indentation as int(spaces / 2) levels, so 3 spaces or a tab quietly
+    # become something else. Inside github only 2-space steps are accepted.
+    top == "github" && !/^[[:space:]]*(#.*)?$/ {
+      match($0, /^[ \t]*/)
+      if (substr($0, 1, RLENGTH) ~ /\t/ || RLENGTH % 2) { print "X\t" $0; next }
+    }
+    top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*(#.*)?$/ { inb = 1; next }
     !inb { next }
     /^[[:space:]]*(#.*)?$/ { next }
     /^  - / { print "X\t" $0; next }                    # a list at the key own indent

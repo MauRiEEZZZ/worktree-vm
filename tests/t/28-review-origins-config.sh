@@ -68,6 +68,16 @@ OUT="$(gen 'github:
   "review_origins":
     owner-a/x: deny' 2>&1)"
 assert_contains "$OUT" "without quotes" "a quoted review_origins key is refused: its denies were silently lost"
+OUT="$(gen 'github:
+   review_origins:
+    owner-a/x: [deny]' 2>&1)"
+assert_contains "$OUT" "unsupported line" "three spaces of indentation are refused: the flattener would read them as another level"
+gen 'hooks:
+  review_origins:
+    anything: [x]
+github:
+  review_owner: owner-a' >/dev/null 2>&1
+assert_eq "$?" "0" "a review_origins key under another top-level key is none of this check's business"
 gen 'github:
   review_origins:  # none yet
     owner-a: allow' >/dev/null 2>&1
