@@ -354,6 +354,7 @@ async function originsCall(origin, state, fromField){
     if(!r.ok || j.error) originsWriteErr = j.error || ('request failed ('+r.status+')');
     else{ ORIGINS = j; originsLoadErr = ''; originsTyped = ''; const f = fromField && $('#originAdd'); if(f) f.value = ''; }
   }catch{ originsWriteErr = 'could not reach the dashboard'; }
+  originsGen++;   // and again when it is done: a refresh sent in between carries the state from before it
   renderOrigins();
 }
 function renderOrigins(){
@@ -379,7 +380,7 @@ function renderOrigins(){
         + `</div>`).join('');
       const unRows = un.map(u => { const owner = u.origin.split('/')[0];
         return `<div class="rrow"><span class="repo">${esc(u.origin)}</span><span class="muted" style="font-size:12px" title="${escAttr(u.title)}">#${esc(String(u.lastPr))} ${esc(u.title)}</span>`
-          + (u.registered === false ? `<span class="pill" title="the repository is not in the wt registry (github.repos), so allowing it starts nothing">not in the registry</span>` : '')
+          + (u.registered === false ? `<span class="pill" title="the repository is not in the wt registry (the repos: key of the config), so allowing it starts nothing">not in the registry</span>` : '')
           + `<button data-ostate="allow" data-origin="${escAttr(owner)}">allow ${esc(owner)}</button>`
           + `<button data-ostate="allow" data-origin="${escAttr(u.origin)}">allow ${esc(u.origin)}</button></div>`; }).join('');
       body = (ruleRows || `<div class="rrow muted">No origin is allowed yet: nothing is followed.</div>`)

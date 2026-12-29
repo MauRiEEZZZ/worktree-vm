@@ -126,6 +126,32 @@ assert_eq "$(refused 'github:
   review_owner: owner-a
   - review_origins:
       owner-a/x: deny')" "refused" "as is a list item that carries the key"
+for STRAY in '  owner-a/private: deny' 'owner-a/private: deny'; do
+  assert_eq "$(refused "github:
+  review_owner: owner-a
+  review_origins:
+    owner-a: allow
+$STRAY")" "refused" "a deny outside the block is refused, not dropped: [$STRAY]"
+done
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+  review_model: ""
+    owner-a/private: deny')" "refused" "a deny at 4 spaces after a sibling key is refused"
+for TYPO in 'reviews_origins:' 'review origins:' 'reviewOrigins:'; do
+  assert_eq "$(refused "github:
+  review_owner: owner-a
+  $TYPO
+    owner-a/x: deny")" "refused" "a misspelt key is refused even when the real one is absent: [$TYPO]"
+done
+gen 'github:
+  review_owner: owner-a
+  review_origins:
+    review-origin-tools: allow
+    review-origin-tools/app: deny' >/dev/null 2>&1
+assert_eq "$?" "0" "an owner whose name starts like the setting is an owner"
+assert_eq "$(val PR_REVIEW_ORIGINS)" "review-origin-tools=allow,review-origin-tools/app=deny" "and its entries arrive"
 assert_eq "$(refused 'repos:
   review-origin-service: example-org/ros
 github:

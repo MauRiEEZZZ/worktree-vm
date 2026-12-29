@@ -46,19 +46,7 @@ wt_review_origins_scan() {
       if (ro && top == "github" && (ws ~ /\t/ || ind % 2)) { bad("github: indent with 2 spaces per level (no tabs) when review_origins is used, not [" raw "]"); next }
       # the keys under repos and clone_paths are names a person chooses; one that looks like the setting is just a name
       if ((top == "repos" || top == "clone_paths") && ind == 2) next
-      if (ci > 0 && isro(key)) {
-        if (top == "github" && ind == 2 && !listitem && trim(key) == "review_origins") {
-          if (val != "" && val != "{}") { bad("github.review_origins must be a block map (one owner: allow|deny per line), not [" val "]"); next }
-          inb = (val == "" ? 1 : 2); next              # 2: "{}" , nothing may be indented under it
-        }
-        bad("unsupported key [" trim(key) "]: review_origins must be written exactly so, without quotes, under github with 2 spaces"); next
-      }
-      if (ci == 0 && isro(body)) { bad("unsupported line [" raw "]: review_origins needs its colon"); next }
-      if (inb && listitem && ind <= 2) { bad("unsupported line [" raw "]: a list is not a map; write one owner[/repo]: allow|deny per line, 4 spaces under review_origins"); next }
-      if (!inb) next
-      if (ind <= 2) { inb = 0; next }                                  # a sibling key ends the block
-      if (inb == 2) { bad("unsupported line [" raw "]: review_origins is {} but entries are indented under it; write the block form"); next }
-      if (ind == 4 && !listitem && ci > 0) {
+      if (inb == 1 && ind == 4 && !listitem && ci > 0) {
         o = unq(key)
         if (o !~ /^[A-Za-z0-9][A-Za-z0-9_-]*(\/[A-Za-z0-9._-]+)?$/) { bad("github.review_origins." o ": not an owner or owner/repo"); next }
         if (val !~ /^[A-Za-z0-9_-]*$/) { bad("unsupported line [" raw "]: the value of an origin is allow or deny"); next }
@@ -67,6 +55,27 @@ wt_review_origins_scan() {
         else { print "W\tgithub.review_origins." o (val == "" ? " has no value, treated as deny" : ": [" val "] is not allow or deny, treated as deny"); print "O\t" o "\tdeny" }
         next
       }
+      if (ci > 0 && isro(key)) {
+        if (top == "github" && ind == 2 && !listitem && trim(key) == "review_origins") {
+          if (val != "" && val != "{}") { bad("github.review_origins must be a block map (one owner: allow|deny per line), not [" val "]"); next }
+          inb = (val == "" ? 1 : 2); next              # 2: "{}" , nothing may be indented under it
+        }
+        bad("unsupported key [" trim(key) "]: review_origins must be written exactly so, without quotes, under github with 2 spaces"); next
+      }
+      # Something that is not an entry but reads like one: an allow or deny outside the block (a
+      # deny at the wrong indent, after a sibling key, at column 0) would be ignored and the
+      # repository it was meant to exclude followed. A key like a misspelling of the setting too.
+      if (ci > 0 && (top == "github" || ind == 0)) {
+        v = tolower(val)
+        if (v == "allow" || v == "deny") { bad("unsupported line [" raw "]: an allow or deny outside review_origins (indent it 4 spaces under review_origins:)"); next }
+        if ((ind == 0 || (top == "github" && ind == 2)) && unq(key) ~ /\//) { bad("unsupported line [" raw "]: an owner/repo as a setting; it belongs under github: review_origins:"); next }
+        if (top == "github" && ind == 2) { k2 = tolower(unq(key)); gsub(/[-_ ]/, "", k2); if (k2 ~ /origin/ && trim(key) != "review_origins") { bad("unsupported key [" trim(key) "]: review_origins must be written exactly so"); next } }
+      }
+      if (ci == 0 && isro(body)) { bad("unsupported line [" raw "]: review_origins needs its colon"); next }
+      if (inb && listitem && ind <= 2) { bad("unsupported line [" raw "]: a list is not a map; write one owner[/repo]: allow|deny per line, 4 spaces under review_origins"); next }
+      if (!inb) next
+      if (ind <= 2) { inb = 0; next }                                  # a sibling key ends the block
+      if (inb == 2) { bad("unsupported line [" raw "]: review_origins is {} but entries are indented under it; write the block form"); next }
       bad("unsupported line [" raw "]: write one owner[/repo]: allow|deny per line, 4 spaces under review_origins")
     }
   ' "$1" "$1"
