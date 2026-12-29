@@ -99,7 +99,11 @@ command -v curl >/dev/null 2>&1 && {
 t_gh_search '[{"number":1,"url":"https://github.com/owner-a/y/pull/1","title":"t1","repository":{"nameWithOwner":"owner-a/y"}}]'
 t_gh_pr 1 "--upload-pack=x" "$S"
 fresh
-PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+t_dash_wait_poll
+command -v curl >/dev/null 2>&1 && curl -s "http://127.0.0.1:$T_DASH_PORT/api/review-origins" > "$T_TMP/body"
+t_dash_stop
+[ -s "$T_TMP/body" ] && assert_contains "$(cat "$T_TMP/body")" '1 session(s) could not be started' "a session that fails to start is in the poll status, not only in the log"
 assert_eq "$(t_wt_new_calls)" "" "a branch name starting with - starts nothing"
 assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" '"headSha"' "and the ledger does not say the commit was handled (wt-new would refuse it, detached and unseen)"
 assert_contains "$(cat "$T_DASH_LOG")" "create failed for owner-a/y#1" "the failure is logged for the next poll to retry"

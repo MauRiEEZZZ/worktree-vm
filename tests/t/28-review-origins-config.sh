@@ -359,7 +359,11 @@ clone_paths:
   review_owner: owner-a
 agents: {review_origins: {owner-a/private: deny}}' 'github:
   review_owner: owner-a
-  excluded: {owner-a/private: deny}'; do
+  excluded: {owner-a/private: deny}' 'github:
+  review_owner: owner-a
+  excluded: {"owner-a/private": deny}' 'github:
+  review_owner: owner-a
+  excluded: {'"'"'owner-a/private'"'"': "deny"}'; do
   assert_eq "$(refused "$CFG")" "refused" "an inline map with a deny in it is refused wherever it is: $(printf '%s' "$CFG" | tail -1 | tr '\n' ' ')"
 done
 assert_eq "$(refused 'repos:
@@ -368,6 +372,15 @@ dashboard:
   task_template: "respect {review_origins} and a/b: deny"
 github:
   review_owner: owner-a')" "accepted" "a plain value or a quoted string that mentions them is not a flow value"
+for CFG in 'dashboard:
+  model_choices: [review-origin-model, sonnet]
+github:
+  review_owner: owner-a' 'lima:
+  host_mounts: [~/review-origins]
+github:
+  review_owner: owner-a'; do
+  assert_eq "$(refused "$CFG")" "accepted" "an inline list that merely mentions the word is a list of values: $(printf '%s' "$CFG" | sed -n 2p)"
+done
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
 FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"

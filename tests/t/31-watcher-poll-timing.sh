@@ -43,7 +43,7 @@ HOOK
 }
 rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt-new.calls" "$T_GH_CALLS"; echo 2 > "$T_GH_DIR/delay"
 PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
-deny_hook on-create-lookup          # fires in createSession's title and branch lookups
+deny_hook on-create-lookup          # fires in createSession's title lookup
 t_dash_wait_poll
 t_dash_stop
 assert_eq "$(t_wt_new_calls)" "" "a deny clicked while the session was being prepared: nothing starts"

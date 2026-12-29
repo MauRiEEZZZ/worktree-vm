@@ -35,7 +35,7 @@ wt_review_origins_scan() {
       return out
     }
     function isro(k) { k = unq(k); sub(/^- +/, "", k); sub(/^github\./, "", k); k = tolower(unq(k)); gsub(/-/, "_", k); return k ~ /^review_origin/ }
-    function isro_in(v) { v = tolower(v); gsub(/-/, "_", v); return v ~ /review_origin/ }    # an inline value that carries the key
+    function isro_in(v) { v = tolower(v); gsub(/-/, "_", v); return v ~ /review_origin[a-z_]*["\047]?[ \t]*:/ }    # an inline value that carries the KEY (a list item that merely mentions the word is a value)
     function norm(k) { k = unq(k); sub(/^- +/, "", k); sub(/^github\./, "", k); k = tolower(unq(k)); gsub(/[-_ ]/, "", k); return k }
     function known(k) { k = unq(k); return k == "review_owner" || k == "review_origins" || k == "review_model" || k == "review_codex_model" || k == "copilot_reviewer" }
     function nearmiss(k,  n) { n = norm(k); return !known(k) && (n ~ /origins?$/ || n ~ /orgins?$/ || n ~ /^reviewor/) }
@@ -70,7 +70,7 @@ wt_review_origins_scan() {
       # A flow value ({...} or [...]) that holds review_origins, or an owner/repo with allow or deny, is an inline
       # map or list with a deny in it: wherever it is (a repos alias, another section, an unknown github key) it
       # would be dropped. Quoted strings such as a task template are not flow values.
-      if (ci > 0 && val ~ /^[\[{]/ && (isro_in(val) || tolower(val) ~ /[a-z0-9][a-z0-9_-]*\/[a-z0-9._-]+[ \t]*:[ \t]*["\047]?(allow|deny)/)) { bad("unsupported line [" raw "]: an inline map or list that holds an origin entry or review_origins; write review_origins as a block under github (review_origins must be a block map)"); next }
+      if (ci > 0 && val ~ /^[\[{]/ && (isro_in(val) || tolower(val) ~ /[a-z0-9][a-z0-9_-]*\/[a-z0-9._-]+["\047]?[ \t]*:[ \t]*["\047]?(allow|deny)/)) { bad("unsupported line [" raw "]: an inline map or list that holds an origin entry or review_origins; write review_origins as a block under github (review_origins must be a block map)"); next }
       # the keys under repos and clone_paths are names a person chooses; one that looks like the setting is just a name
       if ((top == "repos" || top == "clone_paths") && ind == 2 && val != "") {
         if (ci > 0 && (unq(key) ~ /\// || tolower(unq(val)) == "allow" || tolower(unq(val)) == "deny")) bad("unsupported line [" raw "]: an owner/repo or an allow/deny under " top ": it belongs under github: review_origins")

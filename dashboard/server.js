@@ -669,6 +669,7 @@ async function pollReviewRequests() {
     if (truncated) console.error(`[pr-review] search returned the limit (${REVIEW_SEARCH_LIMIT}) — results may be incomplete`);
     const unlisted = new Map();
     let lookupFailed = 0;               // PRs whose head could not be read this poll
+    let startFailed = 0;                // sessions that could not be started this poll
     const seen = readSeen();
     const existing = existingSessionPrs();            // PRs already worked on (by metadata)
     for (const pr of prs) {
@@ -770,11 +771,11 @@ async function pollReviewRequests() {
       // this commit" and the round would be lost until the author pushed again — a
       // transient gh failure silently costing a review. Leaving it means the next poll
       // retries, and the error is logged each time until it stops failing.
-      else { seen[ledgerKey] = { ...prev, error: r && r.error, at: Date.now() }; writeSeen(seen); console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
+      else { seen[ledgerKey] = { ...prev, error: r && r.error, at: Date.now() }; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
     }
     UNLISTED = unlisted;
     // a cut-off search is a poll that may have missed something: the panel says so
-    POLL = { at: Date.now(), error: lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : null };
+    POLL = { at: Date.now(), error: startFailed ? `${startFailed} session(s) could not be started (see the service log)` : lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : null };
   } catch (e) { POLL = { at: Date.now(), error: String((e && e.message) || e) }; console.error('[pr-review] poll error:', (e && e.message) || e); }
 }
 
