@@ -69,4 +69,16 @@ mkdir -p "$T_HOME/.wt-meta"; echo '{not json' > "$T_HOME/.wt-meta/review-origins
 PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
 assert_eq "$(t_wt_new_calls)" "" "a corrupt toggle file: nothing starts"
 assert_contains "$(cat "$T_DASH_LOG")" "cannot be read — not polling" "and the log says why"
+
+# ---- a link in a PR title is not the PR --------------------------------------------------------
+# The origin check ran on the PR from the search; the session used to be made for whichever
+# GitHub URL came first in its prompt, and the title (written by someone else) comes first.
+t_gh_search '[{"number":1,"url":"https://github.com/owner-a/y/pull/1","title":"see https://github.com/owner-d/secret/pull/9 and https://github.com/owner-a/y/pull/7","repository":{"nameWithOwner":"owner-a/y"}}]'
+t_gh_pr 1 feat/a "$S"
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow,owner-d=deny" t_dash_poll
+assert_contains "$(t_wt_new_calls)" "ra review-1 " "the session is for the PR that was checked (#1)"
+assert_contains "$(t_wt_new_calls)" "--branch feat/a" "on that PR's branch, not the branch of a PR its title links to"
+assert_contains "$(cat "$T_HOME/.wt-sessions/ra--review-1.json")" '"sourceNumber": 1' "and its metadata says #1"
+assert_contains "$(cat "$T_HOME/.wt-sessions/ra--review-1.json")" '"sourceRepo": "owner-a/y"' "of owner-a/y, not of the denied owner-d"
 t_end

@@ -407,7 +407,7 @@ async function loadOrigins(){
     if(gen !== originsGen) return;   // a click happened while this was in flight: its answer is newer
     // an error is an error, not an empty list
     if(!r.ok || j.error){ ORIGINS = null; originsLoadErr = j.error || ('request failed ('+r.status+')'); } else { ORIGINS = j; originsLoadErr = ''; }
-  }catch{ ORIGINS = null; originsLoadErr = 'could not load review origins'; }
+  }catch{ if(gen !== originsGen) return; ORIGINS = null; originsLoadErr = 'could not load review origins'; }
   renderOrigins();
 }
 

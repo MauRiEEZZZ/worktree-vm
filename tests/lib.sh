@@ -124,7 +124,19 @@ t_dash_start() {
 t_dash_wait_poll() {   # wait until the Nth poll (default 1) has finished
   local n="${1:-1}" i
   for i in $(seq 1 200); do
-    [ "$(grep -c '\[pr-review\] poll done' "$T_DASH_LOG")" -ge "$n" ] && return 0
+    if [ "$(grep -c '\[pr-review\] poll done' "$T_DASH_LOG")" -ge "$n" ]; then
+      # The server starts `bash -ic wt-new` detached and logs "poll done" without waiting for it:
+      # wait until every session the log says was started has left its call behind, or a test
+      # that reads wt-new.calls right away sees too little (and a "nothing starts" proves nothing).
+      local want have j
+      want="$(grep -c '\[pr-review\] started' "$T_DASH_LOG")"
+      for j in $(seq 1 100); do
+        have="$(cat "$T_HOME/wt-new.calls" 2>/dev/null | grep -c . || true)"
+        [ "${have:-0}" -ge "$want" ] && return 0
+        sleep 0.1
+      done
+      t_fail "wt-new was not called for every started session: $(cat "$T_DASH_LOG")"; return 1
+    fi
     sleep 0.1
   done
   t_fail "poll $n did not finish: $(cat "$T_DASH_LOG")"; return 1

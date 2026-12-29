@@ -196,6 +196,9 @@ owner-a: deny'; do
   assert_eq "$(refused "$CFG")" "refused" "a misplaced deny in any section is refused: $(printf '%s' "$CFG" | tail -2 | tr '\n' ' ')"
 done
 assert_eq "$(refused 'github:
+   review_owner: owner-a
+   owner-a/x: denied')" "refused" "an owner/repo as a github setting is refused at any indentation"
+assert_eq "$(refused 'github:
   review_origins:
     owner-a: allow
 repos:

@@ -409,7 +409,10 @@ async function createSession(body, allowed) {
   const promptText = (body.prompt || '').trim();
   let task = promptText;
   let name = body.name && slugify(body.name);
-  const ref = parseGitHubRef(promptText);                 // URL is reference/context + naming only
+  // The caller that already knows which PR this is (the watcher, which checked its origin) says so;
+  // otherwise the first GitHub URL in the prompt is the reference, which is only right when the
+  // prompt is the user's own: a PR title written by someone else can carry any link.
+  const ref = body.ref || parseGitHubRef(promptText);     // URL is reference/context + naming only
   let title = '';
   if (ref) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
   if (!name && task) name = slugify(task.split('\n')[0].split(/\s+/).slice(0, 6).join(' '));
@@ -727,7 +730,7 @@ async function pollReviewRequests() {
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
-      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) }, () => stillAllowed(full));
+      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef), ref: { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number } }, () => stillAllowed(full));
       if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round, at: Date.now() }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${round})`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at
