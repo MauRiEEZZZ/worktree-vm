@@ -297,3 +297,19 @@ test('a leftover branch of the name counts as taken: the next free name is used'
   const r = decide(base({ prev: seen(), nameTaken: n => n === 'review-42-r2' }));
   assert.equal(r.route.name, 'review-42-r3');
 });
+
+test('an acknowledgement and a push in the same poll: the next round is round 2, not a first review again', () => {
+  const r = decide(base({ prev: { headSha: A, round: 1, at: 1, skipped: 'session-exists' }, owners: [{ sid: 'demo--mine', state: 'live' }] }));
+  const told = routed(r.entry, r.route, 1);
+  const both = decide(base({ prev: told, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => false, ackedText: () => r.route.text }));
+  assert.equal(both.entry.owed.round, 2);
+  assert.equal(both.entry.owed.fresh, false);
+});
+
+test('a start whose request time is unknown still compares a later re-request with when the start was made', () => {
+  const r = decide(base({ prev: seen({ requestedAt: undefined }), owners: [] }));
+  const e = routed(r.entry, r.route, 1_000_000);
+  delete e.owed.start.req;
+  const done = decide(base({ prev: e, now: 1_000_000 + 9000, cur: { headSha: B, requestedAt: new Date(1_000_000 + 5000).toISOString() }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.ok(done.entry.owed, 'a request after the start is still owed');
+});

@@ -318,9 +318,9 @@ async function runningSessions() {
   // but "(Permission denied)" is a real failure: reading it as "nothing runs" starts duplicates.
   return /no server running|error connecting to .*\((No such file or directory|Connection refused)\)/.test(text) ? {} : null;
 }
-// Sessions that can take a hand-off: running in tmux and not parked. A parked session keeps
-// its tmux session, but the dashboard hides its hand-off marker, so a round written to it would
-// be handed over and invisible; the watcher treats it like a stopped one and starts a session.
+// Sessions that can take a round: running in tmux and not parked. A parked session is out of the way on purpose (the user put it
+// aside, and its hand-off marker is hidden), so a round is not pushed at it: the watcher treats it like a stopped one and starts a
+// session.
 async function liveSessions() {
   const r = await runningSessions();
   if (!r) return r;
@@ -602,6 +602,10 @@ function readSeen() { try { return JSON.parse(fs.readFileSync(REVIEW_SEEN, 'utf8
 // The watcher's note to a session about a round (its own file: a session's own wt-handoff, --clear or the dashboard's
 // done button for that cannot touch it, and the watcher never overwrites the session's own marker).
 const roundNoteFile = sid => path.join(WT_META, sid + '.round');
+// A session has ONE note file and one acknowledgement, and rounds are owed per PR: whose note it is is in its text, which starts
+// with the PR's ledger key ("owner/repo#42 ..."). Two PRs that share a recipient (one branch is the head of both) must not
+// overwrite or acknowledge each other's.
+const noteIsFor = (text, ledgerKey) => typeof text === 'string' && text.startsWith(ledgerKey) && !/^\d/.test(text.slice(ledgerKey.length));
 // Returns whether the ledger was written, through a temporary file and a rename: a full disk or a crash cannot leave
 // half a ledger (readSeen would read that as an empty one, and every PR as never seen).
 function writeSeen(o) {
@@ -857,15 +861,17 @@ async function pollReviewRequests() {
       const sessionState = sid => (live || {})[sid] ? 'live' : sessionExists(sid) ? 'stopped' : 'gone';
       const owners = (existing.get(ledgerKey) || []).filter(sessionExists).map(sid => ({ sid, state: sessionState(sid) }));
       // A session made with `wt-new --branch <PR branch>` has no PR in its metadata but holds the branch (and the context):
-      // when it is running it is told too, as before.
+      // when it is running it is told too, as before. One whose note is about ANOTHER PR is occupied (below).
       if (prev) {
         const holderDir = await worktreeForBranch(key, headRef);
         const hsid = holderDir ? sidOfWorktree(holderDir) : null;
         if (hsid && !owners.some(o => o.sid === hsid) && sessionState(hsid) !== 'gone') owners.push({ sid: hsid, state: sessionState(hsid) });
       }
+      // a recipient whose one note is about another PR is occupied: this round goes to someone else, or to a session of its own
+      for (let oi = owners.length - 1; oi >= 0; oi--) { const nt = readRound(owners[oi].sid); if (nt && !noteIsFor(nt, ledgerKey)) owners.splice(oi, 1); }
       const d = ROUNDS.decide({
         prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, sessionState,
-        noteExists: sid => fs.existsSync(roundNoteFile(sid)), ackedText: readRoundAck,
+        noteExists: sid => noteIsFor(readRound(sid), ledgerKey), ackedText: sid => { const t = readRoundAck(sid); return noteIsFor(t, ledgerKey) ? t : null; },
         worktreeExists: n => fs.existsSync(path.join(WT_TREES, key, n)),
         // a leftover local feat/<name> branch (wt-new made it and then failed) holds the name too: wt-new would reuse it as it is
         nameTaken: n => fs.existsSync(path.join(WT_TREES, key, n)) || spawnSync('git', ['-C', clonePathFor(key), 'rev-parse', '--verify', '--quiet', `refs/heads/feat/${n}`]).status === 0,
@@ -888,12 +894,16 @@ async function pollReviewRequests() {
           if (!writeSeen(seen)) { console.error(`[pr-review] ${ledgerKey}: could not write the ledger — nothing done`); continue; }
         }
         // only now, with the ledger saved (and the saved entry no longer says the old recipient was told)
-        if (d.dropNote) try { fs.unlinkSync(roundNoteFile(d.dropNote)); } catch {}
+        if (d.dropNote && noteIsFor(readRound(d.dropNote), ledgerKey)) try { fs.unlinkSync(roundNoteFile(d.dropNote)); } catch {}
         const route = d.route;
         if (!route) continue;
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not delivered`); continue; }
         if (route.kind === 'note') {
-          try { fs.mkdirSync(WT_META, { recursive: true }); fs.writeFileSync(roundNoteFile(route.sid), route.text + '\n'); fs.rmSync(path.join(WT_META, route.sid + '.round-ack'), { force: true }); }
+          try { fs.mkdirSync(WT_META, { recursive: true }); 
+            const other = readRound(route.sid);
+            if (other && !noteIsFor(other, ledgerKey)) throw Object.assign(new Error('occupied'), { code: 'OCCUPIED' });
+            fs.writeFileSync(roundNoteFile(route.sid), route.text + '\n');
+            if (noteIsFor(readRoundAck(route.sid), ledgerKey)) fs.rmSync(path.join(WT_META, route.sid + '.round-ack'), { force: true }); }
           catch (e) { console.error(`[pr-review] ${ledgerKey}: could not write the note for ${route.sid} (${(e && e.code) || e}) — it stays owed`); continue; }
           seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now());
           console.log(writeSeen(seen)
@@ -953,7 +963,7 @@ async function pollReviewRequests() {
       // Recorded BEFORE it is spawned, and as OWED until its worktree exists: a wt-new that fails (it runs detached, its output
       // discarded) must not leave the PR counted as reviewed, and a crash after the spawn must not start a second one.
       const owedFirst = { headSha, round: 1, at: Date.now(), ...rqField,
-        owed: { round: 1, since: null, moved: false, fresh: true, requestedAt: firstRq, start: { name, at: Date.now(), sha: headSha } } };
+        owed: { round: 1, since: null, moved: false, fresh: true, requestedAt: firstRq, start: { name, at: Date.now(), sha: headSha, req: firstRq } } };
       seen[ledgerKey] = owedFirst;
       if (!writeSeen(seen)) { seen[ledgerKey] = prev0; console.error(`[pr-review] ${ledgerKey}: could not write the ledger — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
@@ -964,6 +974,20 @@ async function pollReviewRequests() {
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at this commit" and the first
       // review would be lost until the author pushed again — a transient gh failure silently costing a review.
       else { seen[ledgerKey] = { ...(prev0 || {}), error: r && r.error, at: Date.now() }; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
+    }
+    // A PR that is no longer in the search (merged, closed, the request withdrawn) owes nobody anything: its round is dropped
+    // and so is its note, or the session would stay in "waiting for you" until somebody clicked. Not when the search was cut
+    // short or a lookup failed: absence from a partial list means nothing.
+    if (!truncated && !lookupFailed) {
+      const present = new Set(prs.map(q => `${String((q.repository && q.repository.nameWithOwner) || '').toLowerCase()}#${q.number}`));
+      for (const [k, e] of Object.entries(seen)) {
+        if (!e || !e.owed || present.has(k)) continue;
+        const om2 = ORIGINS.matchOrigin(rules, k.split('#')[0]);
+        if (!om2.allowed) continue;                 // another origin, or one that is not followed any more: not ours to tidy
+        if (e.owed.to && noteIsFor(readRound(e.owed.to), k)) try { fs.unlinkSync(roundNoteFile(e.owed.to)); } catch {}
+        delete e.owed; seen[k] = e; writeSeen(seen);
+        console.log(`[pr-review] ${k} is no longer asking for a review — its owed round is dropped`);
+      }
     }
     UNLISTED = unlisted;
     // a cut-off search is a poll that may have missed something: the panel says so

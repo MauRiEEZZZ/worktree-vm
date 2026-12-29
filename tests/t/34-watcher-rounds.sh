@@ -158,4 +158,32 @@ mkdir -p "$T_HOME/wt/demo/review-42"
 poll
 assert_eq "$(ledger owed)" "" "the worktree is there: delivered"
 assert_eq "$(ledger sid)" "demo--review-42" "and now it is a review"
+
+# ---- k) two PRs that share one live recipient: the second is not written over the first -----------------------------------
+round_one
+rm -rf "$T_HOME/wt/demo/review-42" "$T_HOME/.wt-sessions/$SID.json"; git -C "$T_HOME/repos/demo" worktree prune
+git -C "$T_HOME/repos/demo" worktree add -q -b feat/x "$T_HOME/wt/demo/mine" "$A"
+t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}},{"number":43,"url":"https://github.test/pr/43","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
+t_gh_pr 43 feat/x "$B"
+printf '{"example-org/demo-repo#42":{"skipped":"branch-checked-out","headSha":"%s","round":1,"at":1},"example-org/demo-repo#43":{"skipped":"branch-checked-out","headSha":"%s","round":1,"at":1}}\n' "$A" "$A" > "$LEDGER"
+ttmux new-session -d -s demo--mine "sleep 600"
+poll
+assert_contains "$(cat "$T_HOME/.wt-meta/demo--mine.round" 2>/dev/null)" "example-org/demo-repo#42" "the first PR's round is the note on the session"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/demo--mine.round" 2>/dev/null)" "#43" "and the second PR's did not overwrite it"
+assert_contains "$(t_wt_new_calls)" "review-43" "the second PR's round goes to a session of its own: the recipient is occupied"
+ttmux kill-session -t "=demo--mine"
+git -C "$T_HOME/repos/demo" worktree remove --force "$T_HOME/wt/demo/mine"; git -C "$T_HOME/repos/demo" branch -D feat/x >/dev/null 2>&1
+t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
+
+# ---- l) a PR that is no longer asking for a review owes nothing: its round and its note go -------------------------------
+round_one
+ttmux new-session -d -s "$SID" "sleep 600"
+poll
+assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round")" "review round 2" "told"
+t_gh_search '[]'
+poll
+assert_no_path "$T_HOME/.wt-meta/$SID.round" "the PR is gone from the search (merged, the request withdrawn): the note goes with it"
+assert_eq "$(ledger owed)" "" "and the round is no longer owed"
+ttmux kill-session -t "=$SID" 2>/dev/null
+t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
 t_end

@@ -66,7 +66,7 @@ function decide(p) {
   if (owed && owed.start) {
     if (p.worktreeExists(owed.start.name)) {
       sid = sidOfName(p, owed.start.name); events.push(`round ${owed.round} delivered: ${owed.start.name} exists`);
-      delivered = { sha: owed.start.sha, round: owed.round, req: owed.start.req }; owed = null;
+      delivered = { sha: owed.start.sha, round: owed.round, req: owed.start.req || new Date(owed.start.at).toISOString() }; owed = null;
     }
     else if (now - owed.start.at > GRACE_MS) { events.push(`${owed.start.name} was not created within ${Math.round(GRACE_MS / 1000)}s — starting it again`); owed.start = null; }
     else events.push(`${owed.start.name} is being created — waiting`);
@@ -102,7 +102,7 @@ function decide(p) {
     owed = { round: delivered.round + 1, since: delivered.sha, moved: newer, fresh: false, head: cur.headSha, requestedAt: cur.requestedAt || null };
     events.push(`the session was started at ${delivered.sha.slice(0, 8)} but ${newer ? `the head is ${cur.headSha.slice(0, 8)} now` : 'the review was requested again'} — round ${owed.round} is owed from there`);
   } else if (!owed && (moved || reRequest)) {
-    const fresh = !sid && !prev.noted;                             // nobody the watcher reached has looked at this PR (a note delivered counts)
+    const fresh = !sid && !prev.noted && !noted;                             // nobody the watcher reached has looked at this PR (a note delivered counts)
     const round = fresh ? 1 : (prev.round || 1) + 1;
     owed = { round, since: prev.headSha || null, moved, fresh, head: cur.headSha, requestedAt: cur.requestedAt || null };
     events.push(`${moved ? `moved ${String(prev.headSha || '').slice(0, 8)} -> ${String(cur.headSha).slice(0, 8)}` : 'review re-requested, no new commits'}, round ${round}${fresh ? ' (first review: nobody has reviewed this PR yet)' : ''}`);
