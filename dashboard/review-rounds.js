@@ -1,0 +1,125 @@
+'use strict';
+// Which review round a PR is OWED, and whether it has been delivered. Pure functions, no I/O: server.js reads the
+// ledger, the sessions and the files, calls decide(), and does what it says.
+//
+// Why this exists. A repeat round used to be inferred from marker files: "a hand-off was written to <sid>.handoff, so the
+// round is handled". Other commands overwrite, delete or let those files expire (a session's own wt-handoff, --clear,
+// wt-rm, the dashboard's done button), so rounds were lost, restarted twice, or recorded as handled with nobody told.
+// Here the ledger entry says what is owed, durably, BEFORE anybody is told anything:
+//
+//   entry = { headSha, round, at, requestedAt?, sid?, skipped?, error?,
+//             owed?: { round, since, moved, fresh, requestedAt?, to?, noteText?, dirty?, start?: { name, at } } }
+//
+// `owed` goes away only on proof of delivery:
+//   - a session for that round exists (its worktree is there), or
+//   - the session it was written to is still there and its note file is gone (it was acknowledged).
+// A note file that vanishes because the session was removed (wt-rm) is not an acknowledgement, and neither is a recipient
+// that is stopped or parked: both route the round again.
+
+const GRACE_MS = 3 * 60 * 1000;   // how long a detached wt-new gets to make its worktree before the start is tried again
+
+function nameFor(number, round) { return round > 1 ? `review-${number}-r${round}` : `review-${number}`; }
+
+// What a running session is told about a repeat round (one line, it is shown on the dashboard).
+function noteText(ledgerKey, owed) {
+  const sha = String(owed.since || '').slice(0, 8);
+  const n = String(ledgerKey).split('#')[1];
+  const how = ` If your branch is a copy of the PR's: git fetch origin pull/${n}/head, then FETCH_HEAD is the PR head.`;
+  return (owed.moved
+    ? `${ledgerKey} has new commits since ${sha} — review round ${owed.round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`
+    : `${ledgerKey}: review re-requested with no new commits since ${sha} — review round ${owed.round}. Read the new replies in the review threads first (EXISTING REVIEWS in your opening prompt) and check each earlier finding against the answer it got.`) + how;
+}
+
+// p.prev          the ledger entry (undefined for a PR never seen)
+// p.cur           { headSha, requestedAt }  requestedAt: GitHub's time of the latest review request from the user, ISO, or null
+// p.now           ms
+// p.ledgerKey     'owner/repo#n', p.number
+// p.owners        [{ sid, state: 'live'|'stopped' }]  sessions that belong to the PR, newest first (gone ones left out)
+// p.sessionState  sid -> 'live' | 'stopped' | 'gone'
+// p.noteExists    sid -> bool   (the watcher's note file for that session)
+// p.worktreeExists name -> bool (a review session of that name has its worktree)
+// Returns { entry, route, dropNote, events, first }:
+//   first     true when the PR was never seen: the caller starts round one the ordinary way
+//   entry     the ledger entry to WRITE FIRST
+//   route     null, or what must be done now: { kind: 'note', sid, text } or { kind: 'start', name, round, since, moved, fresh }
+//   dropNote  a sid whose note file should be removed (it was rerouted away from a recipient that is not live)
+//   events    lines for the log
+function decide(p) {
+  const { prev, cur, now, ledgerKey, number } = p;
+  const events = [];
+  if (!prev) return { first: true, events };
+  const state = sid => (p.sessionState ? p.sessionState(sid) : 'gone');
+  let owed = prev.owed ? { ...prev.owed } : null;
+  let sid = prev.sid;
+  let dropNote = null;
+
+  // 1. Is what was owed delivered?
+  if (owed && owed.start) {
+    if (p.worktreeExists(owed.start.name)) { sid = sidOfName(p, owed.start.name); events.push(`round ${owed.round} delivered: ${owed.start.name} exists`); owed = null; }
+    else if (now - owed.start.at > GRACE_MS) { events.push(`${owed.start.name} was not created within ${Math.round(GRACE_MS / 1000)}s — starting it again`); owed.start = null; }
+    else events.push(`${owed.start.name} is being created — waiting`);
+  } else if (owed && owed.to) {
+    const st = state(owed.to);
+    if (st === 'gone') { events.push(`${owed.to} is gone — round ${owed.round} is routed again`); owed.to = null; }
+    else if (!p.noteExists(owed.to)) { events.push(`round ${owed.round} acknowledged by ${owed.to}`); owed = null; }
+    else if (st !== 'live') { events.push(`${owed.to} is not running — round ${owed.round} is routed again`); dropNote = owed.to; owed.to = null; }
+  }
+
+  // 2. What is new since the entry was written?
+  const moved = !!cur.headSha && cur.headSha !== prev.headSha;
+  const known = prev.requestedAt ? Date.parse(prev.requestedAt) : (prev.at || 0);
+  const reRequest = !!cur.requestedAt && Date.parse(cur.requestedAt) > known;
+  if (moved || reRequest) {
+    if (owed) {
+      // an owed round is never replaced by a newer event: it grows (the diff base stays where the unread one started)
+      if (moved && !owed.moved) owed.moved = true;
+      if (cur.requestedAt) owed.requestedAt = cur.requestedAt;
+      if (owed.to) owed.dirty = true;                                // the note it holds is out of date
+      events.push(`${moved ? 'new commits' : 're-request'} while round ${owed.round} is still owed — it grows, it is not replaced`);
+    } else {
+      const fresh = !sid;                                             // no session of the watcher ever looked at this PR
+      const round = fresh ? 1 : (prev.round || 1) + 1;
+      owed = { round, since: prev.headSha || null, moved, fresh, requestedAt: cur.requestedAt || null };
+      events.push(`${moved ? `moved ${String(prev.headSha || '').slice(0, 8)} -> ${String(cur.headSha).slice(0, 8)}` : 'review re-requested, no new commits'}, round ${round}${fresh ? ' (first review: nobody has reviewed this PR yet)' : ''}`);
+    }
+  }
+
+  // 3. The entry, written before anything is done about it.
+  const entry = { ...prev };
+  delete entry.error;
+  entry.headSha = cur.headSha || prev.headSha;
+  if (cur.requestedAt) entry.requestedAt = cur.requestedAt;
+  entry.at = now;
+  if (sid) entry.sid = sid;
+  if (owed) { entry.owed = owed; entry.round = owed.round; } else delete entry.owed;
+  if (!moved && !reRequest && !prev.owed && !owed) return { entry: prev, route: null, dropNote, events };   // nothing changed: leave the entry alone
+
+  // 4. Who must be told, or what must be started.
+  let route = null;
+  if (owed && !owed.start && (!owed.to || owed.dirty)) {
+    const live = (p.owners || []).find(o => o.state === 'live');
+    const text = noteText(ledgerKey, owed);
+    if (live) route = { kind: 'note', sid: live.sid, text };
+    else if (!owed.fresh && p.worktreeExists(nameFor(number, owed.round))) {
+      // a session of that name is already there (an earlier attempt got as far as the worktree)
+      entry.sid = sidOfName(p, nameFor(number, owed.round)); delete entry.owed; events.push(`${nameFor(number, owed.round)} already exists — round ${owed.round} delivered`);
+    } else {
+      let name = nameFor(number, owed.round), r = owed.round;
+      if (owed.fresh) { while (p.worktreeExists(name)) { r += 1; name = nameFor(number, r); } }   // never reuse a taken name for a first review
+      route = { kind: 'start', name, round: owed.round, since: owed.since, moved: owed.moved, fresh: !!owed.fresh };
+    }
+  }
+  return { entry, route, dropNote, events };
+}
+
+function sidOfName(p, name) { return p.sidOfName ? p.sidOfName(name) : name; }
+
+// What the caller records once a route was carried out (the entry already says the round is owed).
+function routed(entry, route, now) {
+  const e = { ...entry, owed: { ...entry.owed } };
+  if (route.kind === 'note') { e.owed.to = route.sid; e.owed.noteText = route.text; e.owed.dirty = false; delete e.owed.start; }
+  else { e.owed.start = { name: route.name, at: now }; delete e.owed.to; }
+  return e;
+}
+
+module.exports = { decide, routed, noteText, nameFor, GRACE_MS };
