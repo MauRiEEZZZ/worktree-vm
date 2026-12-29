@@ -69,6 +69,10 @@ assert_not_contains "$(cat "$TOGGLES")" "owner-a/x" "and removes the entry, so t
 echo '{broken' > "$TOGGLES"
 assert_eq "$(post "${JSON[@]}" -d '{"origin":"owner-b","state":"allow"}')" "409" "an unreadable toggle file is never overwritten"
 assert_eq "$(api "http://127.0.0.1:$T_DASH_PORT/api/review-origins")" "500" "and the list says so instead of showing an empty one"
+# a link whose target is missing answers "no such file" like an absent file does: it is not an absent file
+rm -f "$TOGGLES"; ln -s "$T_TMP/nowhere.json" "$TOGGLES"
+assert_eq "$(api "http://127.0.0.1:$T_DASH_PORT/api/review-origins")" "500" "a dangling link in place of the file is unreadable, not an empty list of toggles"
+rm -f "$TOGGLES"
 # an entry that cannot be read is no reason to follow the rest: a misspelt deny must not become an allow
 echo '{"owner-a/y":"deny","owner-a/y":"allow"}' > "$TOGGLES"
 assert_eq "$(api "http://127.0.0.1:$T_DASH_PORT/api/review-origins")" "500" "a repeated key (the last one would win and the deny be lost) makes the file unreadable"

@@ -448,7 +448,8 @@ async function createSession(body, allowed, forcedRef) {
   // prompt is the user's own: a PR title written by someone else can carry any link.
   const ref = forcedRef || parseGitHubRef(promptText);    // URL is reference/context + naming only
   let title = '';
-  if (ref) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
+  // (the watcher names its session and writes the whole prompt itself: no title lookup, which only widens the window above)
+  if (ref && !(forcedRef && name)) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
   if (!name && task) name = slugify(task.split('\n')[0].split(/\s+/).slice(0, 6).join(' '));
   if (!name) return { error: 'enter a task or URL' };
   // If it's a PR in THIS repo, work on its existing branch (don't create a new feat/<name>).
@@ -490,6 +491,7 @@ async function createSession(body, allowed, forcedRef) {
   // wt-new refuses a branch name that starts with '-' (git would read it as an option), but it runs
   // detached with its output discarded: refuse here, before anything is recorded as started.
   if ((existingBranch && existingBranch.startsWith('-')) || (fromRef && String(fromRef).startsWith('-'))) return { error: `refusing a branch name that starts with '-': ${existingBranch || fromRef}` };
+  if (forcedRef && repos[key].toLowerCase() !== String(forcedRef.repo).toLowerCase()) return { error: `repo ${key} no longer maps to ${forcedRef.repo}` };   // asked again, with nothing awaited since
   if (allowed && !allowed()) return { error: 'origin denied while the session was being prepared', denied: true };
   writeMeta(sid, {
     repo: key, name, agent, auto, denyPost, priority: priority || 'p2', sourceUrl: ref ? ref.url : null, sourceRepo: ref ? ref.repo : null,
@@ -528,7 +530,11 @@ for (const msg of CONFIG_RULES.problems) console.warn(`wt-dashboard: ${msg}`);
 // own deny entries must not run on a guess, so the poll stops and says so.
 function readToggles() {
   let raw;
-  try { raw = fs.readFileSync(REVIEW_ORIGINS_FILE, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? {} : null; }
+  try { raw = fs.readFileSync(REVIEW_ORIGINS_FILE, 'utf8'); } catch (e) {
+    // ENOENT is also what a dangling symlink answers: only a path that is really not there is "no file yet"
+    if (e && e.code === 'ENOENT') { try { fs.lstatSync(REVIEW_ORIGINS_FILE); return null; } catch { return {}; } }
+    return null;
+  }
   // an entry that cannot be read makes the whole file unreadable (see validToggles)
   // JSON.parse keeps only the last of two equal keys, so a hand-edited {"o/x":"deny","o/x":"allow"} would lose
   // its deny without a word: a file with a repeated key (any case) is unreadable as a whole.
