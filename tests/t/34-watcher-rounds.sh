@@ -181,9 +181,13 @@ ttmux new-session -d -s "$SID" "sleep 600"
 poll
 assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round")" "review round 2" "told"
 t_gh_search '[]'
+PR_REVIEW_DRYRUN=1 poll
+assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round" 2>/dev/null)" "review round 2" "a dry run does not remove the note"
+assert_eq "$(ledger owed.round)" "2" "nor drop the round"
 poll
 assert_no_path "$T_HOME/.wt-meta/$SID.round" "the PR is gone from the search (merged, the request withdrawn): the note goes with it"
 assert_eq "$(ledger owed)" "" "and the round is no longer owed"
+assert_eq "$(ledger headSha)" "$A" "the head goes back to where the unread round started: A..B was never read"
 ttmux kill-session -t "=$SID" 2>/dev/null
 t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
 t_end

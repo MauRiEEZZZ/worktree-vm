@@ -559,8 +559,9 @@ async function createSession(body, allowed, forcedRef) {
 // user (all of them, then filtered by origin, see effectiveRules); for each PR in a known repo, auto-start a review
 // dev-session (on the PR's branch) with a "review + ask before posting" prompt.
 // A persistent ledger (review-seen.json) makes it idempotent per REVIEWED STATE, not per
-// PR: it records the head SHA each round was started on, so the same request is never
-// handled twice, while new commits from the author DO get a fresh round.
+// PR: it records the newest head the watcher has seen and, as `owed`, the round that has not been delivered yet (where its diff
+// starts, who was told or what was started), so the same request is never handled twice, while new commits from the author DO
+// get a round. See review-rounds.js.
 // The ledger and the session lookup are below, after the origin rules the watcher filters by.
 
 // --- the origin rules the watcher filters by ---
@@ -780,6 +781,21 @@ async function fetchPrHead(key, number, headSha) {
   const { out, err } = await run('git', ['-C', clone, 'rev-parse', 'FETCH_HEAD']);
   return !err && out.trim() === headSha ? headSha : '';
 }
+// What decide() needs to know about sessions, files and names for one PR: the same in the poll and in the cleanup of PRs that left
+// the search, so the two cannot disagree about what counts as delivered.
+function roundIO(ledgerKey, key, live) {
+  const sessionExists = sid => { const pp = splitSid(sid); return !!pp && (fs.existsSync(path.join(WT_TREES, pp.key, pp.name)) || !!readMeta(sid)); };
+  return {
+    sessionExists,
+    sessionState: sid => (live || {})[sid] ? 'live' : sessionExists(sid) ? 'stopped' : 'gone',
+    noteExists: sid => noteIsFor(readRound(sid), ledgerKey),
+    ackedText: sid => { const t = readRoundAck(sid); return noteIsFor(t, ledgerKey) ? t : null; },
+    worktreeExists: n => fs.existsSync(path.join(WT_TREES, key, n)),
+    // a leftover local feat/<name> branch (wt-new made it and then failed) holds the name too: wt-new would reuse it as it is
+    nameTaken: n => fs.existsSync(path.join(WT_TREES, key, n)) || spawnSync('git', ['-C', clonePathFor(key), 'rev-parse', '--verify', '--quiet', `refs/heads/feat/${n}`]).status === 0,
+    sidOfName: n => sidOf(key, n),
+  };
+}
 async function pollReviewRequests() {
   try {
     const rules = effectiveRules();
@@ -857,9 +873,9 @@ async function pollReviewRequests() {
           if (prev.headSha === headSha && !prev.owed) continue;
         } else requestedAt = rq.at || null;
       }
-      const sessionExists = sid => { const pp = splitSid(sid); return !!pp && (fs.existsSync(path.join(WT_TREES, pp.key, pp.name)) || !!readMeta(sid)); };
-      const sessionState = sid => (live || {})[sid] ? 'live' : sessionExists(sid) ? 'stopped' : 'gone';
-      const owners = (existing.get(ledgerKey) || []).filter(sessionExists).map(sid => ({ sid, state: sessionState(sid) }));
+      const io = roundIO(ledgerKey, key, live);
+      const { sessionState } = io;
+      const owners = (existing.get(ledgerKey) || []).filter(io.sessionExists).map(sid => ({ sid, state: sessionState(sid) }));
       // A session made with `wt-new --branch <PR branch>` has no PR in its metadata but holds the branch (and the context):
       // when it is running it is told too, as before. One whose note is about ANOTHER PR is occupied (below).
       if (prev) {
@@ -868,15 +884,11 @@ async function pollReviewRequests() {
         if (hsid && !owners.some(o => o.sid === hsid) && sessionState(hsid) !== 'gone') owners.push({ sid: hsid, state: sessionState(hsid) });
       }
       // a recipient whose one note is about another PR is occupied: this round goes to someone else, or to a session of its own
-      for (let oi = owners.length - 1; oi >= 0; oi--) { const nt = readRound(owners[oi].sid); if (nt && !noteIsFor(nt, ledgerKey)) owners.splice(oi, 1); }
-      const d = ROUNDS.decide({
-        prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, sessionState,
-        noteExists: sid => noteIsFor(readRound(sid), ledgerKey), ackedText: sid => { const t = readRoundAck(sid); return noteIsFor(t, ledgerKey) ? t : null; },
-        worktreeExists: n => fs.existsSync(path.join(WT_TREES, key, n)),
-        // a leftover local feat/<name> branch (wt-new made it and then failed) holds the name too: wt-new would reuse it as it is
-        nameTaken: n => fs.existsSync(path.join(WT_TREES, key, n)) || spawnSync('git', ['-C', clonePathFor(key), 'rev-parse', '--verify', '--quiet', `refs/heads/feat/${n}`]).status === 0,
-        sidOfName: n => sidOf(key, n),
-      });
+      for (let oi = owners.length - 1; oi >= 0; oi--) {
+        const nt = readRound(owners[oi].sid), ak = readRoundAck(owners[oi].sid);   // an acknowledgement not yet counted is as occupying as a note
+        if ((nt && !noteIsFor(nt, ledgerKey)) || (ak && !noteIsFor(ak, ledgerKey))) owners.splice(oi, 1);
+      }
+      const d = ROUNDS.decide({ prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, ...io });
       for (const e of d.events) console.log(`[pr-review] ${ledgerKey}: ${e}`);
       // a dry run writes nothing: no ledger entry, no note, no session
       if (PR_REVIEW_DRYRUN && !d.first) {
@@ -895,16 +907,21 @@ async function pollReviewRequests() {
         }
         // only now, with the ledger saved (and the saved entry no longer says the old recipient was told)
         if (d.dropNote && noteIsFor(readRound(d.dropNote), ledgerKey)) try { fs.unlinkSync(roundNoteFile(d.dropNote)); } catch {}
+        if (d.consumedAck && noteIsFor(readRoundAck(d.consumedAck), ledgerKey)) try { fs.unlinkSync(path.join(WT_META, d.consumedAck + '.round-ack')); } catch {}   // counted: it has done its job
         const route = d.route;
         if (!route) continue;
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not delivered`); continue; }
         if (route.kind === 'note') {
-          try { fs.mkdirSync(WT_META, { recursive: true }); 
+          try {
+            fs.mkdirSync(WT_META, { recursive: true });
             const other = readRound(route.sid);
             if (other && !noteIsFor(other, ledgerKey)) throw Object.assign(new Error('occupied'), { code: 'OCCUPIED' });
             fs.writeFileSync(roundNoteFile(route.sid), route.text + '\n');
-            if (noteIsFor(readRoundAck(route.sid), ledgerKey)) fs.rmSync(path.join(WT_META, route.sid + '.round-ack'), { force: true }); }
-          catch (e) { console.error(`[pr-review] ${ledgerKey}: could not write the note for ${route.sid} (${(e && e.code) || e}) — it stays owed`); continue; }
+            if (noteIsFor(readRoundAck(route.sid), ledgerKey)) fs.rmSync(path.join(WT_META, route.sid + '.round-ack'), { force: true });
+          } catch (e) {
+            console.error(`[pr-review] ${ledgerKey}: could not write the note for ${route.sid} (${(e && e.code) || e}) — it stays owed`);
+            continue;
+          }
           seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now());
           console.log(writeSeen(seen)
             ? `[pr-review] ${ledgerKey}: round ${d.entry.owed.round} — ${route.sid} is told (its note waits to be acknowledged)`
@@ -975,18 +992,24 @@ async function pollReviewRequests() {
       // review would be lost until the author pushed again — a transient gh failure silently costing a review.
       else { seen[ledgerKey] = { ...(prev0 || {}), error: r && r.error, at: Date.now() }; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
     }
-    // A PR that is no longer in the search (merged, closed, the request withdrawn) owes nobody anything: its round is dropped
-    // and so is its note, or the session would stay in "waiting for you" until somebody clicked. Not when the search was cut
-    // short or a lookup failed: absence from a partial list means nothing.
+    // A PR that is no longer in the search (merged, closed, the request withdrawn; GitHub also clears the request when you submit
+    // your review) owes nobody anything: its round is dropped and so is its note, or the session would stay in "waiting for you"
+    // until somebody clicked. What was delivered is settled first (an acknowledgement, a worktree), and the head goes back to where
+    // the unread round started, so a later request is not told that nothing is new. Not when the search was cut short or a lookup
+    // failed: absence from a partial list means nothing.
     if (!truncated && !lookupFailed) {
       const present = new Set(prs.map(q => `${String((q.repository && q.repository.nameWithOwner) || '').toLowerCase()}#${q.number}`));
       for (const [k, e] of Object.entries(seen)) {
         if (!e || !e.owed || present.has(k)) continue;
-        const om2 = ORIGINS.matchOrigin(rules, k.split('#')[0]);
-        if (!om2.allowed) continue;                 // another origin, or one that is not followed any more: not ours to tidy
-        if (e.owed.to && noteIsFor(readRound(e.owed.to), k)) try { fs.unlinkSync(roundNoteFile(e.owed.to)); } catch {}
-        delete e.owed; seen[k] = e; writeSeen(seen);
-        console.log(`[pr-review] ${k} is no longer asking for a review — its owed round is dropped`);
+        const rkey = byFull[k.split('#')[0]];
+        if (!rkey || !ORIGINS.matchOrigin(rules, k.split('#')[0]).allowed) continue;   // another origin, or one not followed any more: not ours to tidy
+        const dd = ROUNDS.decide({ prev: e, cur: { headSha: e.headSha, requestedAt: null }, now: Date.now(), ledgerKey: k, number: Number(k.split('#')[1]), owners: [], absent: true, ...roundIO(k, rkey, live) });
+        for (const ev of dd.events) console.log(`[pr-review] ${k}: ${ev}`);
+        if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would settle ${k}`); continue; }
+        seen[k] = dd.entry;
+        if (!writeSeen(seen)) continue;
+        if (dd.dropNote && noteIsFor(readRound(dd.dropNote), k)) try { fs.unlinkSync(roundNoteFile(dd.dropNote)); } catch {}
+        if (dd.consumedAck && noteIsFor(readRoundAck(dd.consumedAck), k)) try { fs.unlinkSync(path.join(WT_META, dd.consumedAck + '.round-ack')); } catch {}
       }
     }
     UNLISTED = unlisted;

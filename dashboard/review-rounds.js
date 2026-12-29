@@ -36,6 +36,8 @@ function noteText(ledgerKey, owed) {
 
 // p.prev          the ledger entry (undefined for a PR never seen)
 // p.cur           { headSha, requestedAt }  requestedAt: GitHub's time of the latest review request from the user, ISO, or null
+// p.absent        true when the PR is no longer in the search (merged, closed, the request withdrawn): nothing new is looked at,
+//                 what was delivered is settled, and what is still owed is dropped WITH the diff base rolled back
 // p.now           ms
 // p.ledgerKey     'owner/repo#n', p.number
 // p.owners        [{ sid, state: 'live'|'stopped' }]  sessions that belong to the PR, newest first (gone ones left out)
@@ -44,11 +46,12 @@ function noteText(ledgerKey, owed) {
 // p.ackedText     sid -> the text of the note that session's card acknowledged, or null
 // p.worktreeExists name -> bool (a review session of that name has its worktree)
 // p.nameTaken      name -> bool (optional: also true for a leftover local branch of that name; default worktreeExists)
-// Returns { entry, route, dropNote, events, first }:
+// Returns { entry, route, dropNote, consumedAck, events, first }:
 //   first     true when the PR was never seen: the caller starts round one the ordinary way
 //   entry     the ledger entry to WRITE FIRST
 //   route     null, or what must be done now: { kind: 'note', sid, text } or { kind: 'start', name, round, since, moved, fresh }
 //   dropNote  a sid whose note file should be removed (it was rerouted away from a recipient that is not live)
+//   consumedAck a sid whose acknowledgement was just counted: its .round-ack file has done its job
 //   events    lines for the log
 function decide(p) {
   const { prev, cur, now, ledgerKey, number } = p;
@@ -61,6 +64,7 @@ function decide(p) {
   let dropNote = null;
   let delivered = null;       // { sha, round, req }: a start that completed in this call, the head it was started at and the request time it answered
   let noted = false;          // a round was acknowledged in this call
+  let consumedAck = null;
 
   // 1. Is what was owed delivered?
   if (owed && owed.start) {
@@ -76,10 +80,28 @@ function decide(p) {
     const st = state(owed.to);
     const ack = p.ackedText ? p.ackedText(owed.to) : null;
     // an acknowledgement counts even if the session was removed before this poll saw it: it was read
-    if (ack && owed.noteText && ack === owed.noteText && !owed.dirty) { events.push(`round ${owed.round} acknowledged by ${owed.to}`); owed = null; noted = true; }
+    if (ack && owed.noteText && ack === owed.noteText && !owed.dirty) { events.push(`round ${owed.round} acknowledged by ${owed.to}`); consumedAck = owed.to; owed = null; noted = true; }
     else if (st === 'gone') { events.push(`${owed.to} is gone — round ${owed.round} is routed again`); owed.to = null; }
     else if (st !== 'live') { events.push(`${owed.to} is not running — round ${owed.round} is routed again`); dropNote = owed.to; owed.to = null; }
     else if (!p.noteExists(owed.to)) { events.push(`the note for ${owed.to} is gone and was not acknowledged — it is written again`); owed.to = null; }
+  }
+
+  // The PR left the search: settle what was delivered above, drop what is still owed. headSha goes back to where the unread round
+  // started: it was the newest head SEEN, and keeping it would make the unread commits look reviewed (a later re-request would be
+  // told there is nothing new to read).
+  if (p.absent) {
+    const entry = { ...prev };
+    delete entry.error;
+    if (sid) entry.sid = sid;
+    if (noted) entry.noted = true;
+    if (owed) {
+      if (owed.to) dropNote = owed.to;
+      if (owed.since) entry.headSha = owed.since;
+      events.push(`no longer asking for a review — round ${owed.round} is dropped${owed.since ? `, the head goes back to ${String(owed.since).slice(0, 8)}` : ''}`);
+      owed = null;
+    }
+    delete entry.owed;
+    return { entry, route: null, dropNote, consumedAck, events };
   }
 
   // 2. What is new since the entry was written?
@@ -135,8 +157,8 @@ function decide(p) {
     }
   }
   if (owed) { entry.owed = owed; entry.round = owed.round; } else delete entry.owed;
-  if (!moved && !reRequest && !prev.owed && !owed && !delivered) return { entry: prev, route: null, dropNote, events };   // nothing changed
-  return { entry, route, dropNote, events };
+  if (!moved && !reRequest && !prev.owed && !owed && !delivered) return { entry: prev, route: null, dropNote, consumedAck, events };   // nothing changed
+  return { entry, route, dropNote, consumedAck, events };
 }
 
 function sidOfName(p, name) { return p.sidOfName ? p.sidOfName(name) : name; }

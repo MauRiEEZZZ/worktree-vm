@@ -313,3 +313,30 @@ test('a start whose request time is unknown still compares a later re-request wi
   const done = decide(base({ prev: e, now: 1_000_000 + 9000, cur: { headSha: B, requestedAt: new Date(1_000_000 + 5000).toISOString() }, worktreeExists: n => n === 'review-42-r2' }));
   assert.ok(done.entry.owed, 'a request after the start is still owed');
 });
+
+test('a PR that left the search with an unread round: the head goes back to where the round started, so a later request is not told nothing is new', () => {
+  const r = decide(base({ prev: seen(), owners: live }));                       // A reviewed, B pushed, A..B owed as a note
+  const e = routed(r.entry, r.route, 1);
+  const gone = decide(base({ prev: e, cur: { headSha: B, requestedAt: null }, absent: true, sessionState: () => 'live', noteExists: () => true }));
+  assert.equal(gone.entry.owed, undefined);
+  assert.equal(gone.entry.headSha, A, 'back to A');
+  assert.equal(gone.dropNote, 'demo--review-42');
+  // the author asks again at B: A..B is a round again, with commits
+  const again = decide(base({ prev: gone.entry, cur: { headSha: B, requestedAt: '2030-01-01T00:00:00Z' }, owners: live }));
+  assert.equal(again.entry.owed.moved, true);
+  assert.equal(again.entry.owed.since, A);
+});
+
+test('a PR that left the search AFTER its round was acknowledged (or its session exists) keeps what was delivered', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const acked = decide(base({ prev: e, cur: { headSha: B, requestedAt: null }, absent: true, sessionState: () => 'live', noteExists: () => false, ackedText: () => r.route.text }));
+  assert.equal(acked.entry.headSha, B, 'delivered: B stays reviewed');
+  assert.equal(acked.entry.noted, true);
+  assert.equal(acked.consumedAck, 'demo--review-42');
+  const s2 = decide(base({ prev: seen(), owners: [] }));
+  const e2 = routed(s2.entry, s2.route, 1);
+  const started = decide(base({ prev: e2, cur: { headSha: B, requestedAt: null }, absent: true, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(started.entry.sid, 'demo--review-42-r2');
+  assert.equal(started.entry.headSha, B);
+});
