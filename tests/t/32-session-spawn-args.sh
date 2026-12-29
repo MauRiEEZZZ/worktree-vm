@@ -17,5 +17,11 @@ t_gh_pr 1 "$BRANCH" "$S"
 PR_REVIEW_OWNER=owner-a t_dash_poll
 assert_not_contains "$(ls "$T_HOME" 2>/dev/null)" "PWNED" "a branch name with \$(...) and backticks runs nothing"
 assert_contains "$(t_wt_new_calls)" 'ra review-1 ' "the session is still started"
-assert_contains "$(t_wt_new_calls)" "--branch $BRANCH" "and gets the branch name exactly as it is, as one argument"
+# the stub records every argument shell-quoted (%q): one argument shows as one token, a split would not
+assert_contains "$(t_wt_new_calls)" "--branch $(printf '%q' "$BRANCH")" "and gets the branch name exactly as it is, as one argument"
+rm -f "$T_HOME/wt-new.calls"
+t_gh_pr 1 'feat/has space' "$S"
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions"
+PR_REVIEW_OWNER=owner-a t_dash_poll
+assert_contains "$(t_wt_new_calls)" '--branch feat/has\ space' "a name with a space stays one argument (it would be two tokens if split)"
 t_end

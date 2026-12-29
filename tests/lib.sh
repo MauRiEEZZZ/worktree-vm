@@ -80,7 +80,7 @@ t_dash_home() {
   mkdir -p "$T_HOME"
   local l body=""
   for l in "$@"; do body="$body echo '$l';"; done
-  printf 'wt-repos() {%s }\nwt-new() { printf "%%s\\n" "$*" >> "$HOME/wt-new.calls"; }\n' "$body" > "$T_HOME/.bashrc"
+  printf 'wt-repos() {%s }\nwt-new() { printf "%%q " "$@" >> "$HOME/wt-new.calls"; printf "\\n" >> "$HOME/wt-new.calls"; }\n' "$body" > "$T_HOME/.bashrc"
   mkdir -p "$T_GH_DIR"
   cat > "$T_STUBS/gh" <<'GHEOF'
 #!/usr/bin/env bash

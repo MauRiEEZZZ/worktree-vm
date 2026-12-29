@@ -99,10 +99,21 @@ wt-new() {
   if [ -n "${WT_NO_LAUNCH:-}" ]; then echo "worktree: $dir  (branch $branch, $basedesc) [no-launch, agent $agent$([ "$auto" = 1 ] && echo -n ', auto')${model:+, model $model}]"; return 0; fi
   # Agent label: "wt/<repo>/<name>" — recognizable + grouped under the wt/ prefix (claude).
   local label="wt/$key/$name"
-  [ "$agent" = claude ] && _wt_seed_perms "$dir" "$auto" "$denypost" "$readdirs"  # trust + settings.local so an --auto/--deny-post session launches unattended
-  local cmd; cmd="$(_wt_agent_cmd "$agent" "$label" new "$task" "$auto" "$denypost" "$model")"
-  _wt_hook agent-launch "$sid" "$dir" "$agent" new
-  tmux new-session -d -s "$sid" -c "$dir" "$cmd"
+  # A wt-resume can find the worktree while this is still preparing it: one launch
+  # at a time (see state.sh).
+  local lock; lock="$(_wt_launch_lockfile "$sid")"
+  {
+    _wt_launch_wait "$sid" "$lock"
+    if tmux has-session -t "=$sid" 2>/dev/null; then
+      echo "session already running: $sid${task:+   (task NOT passed on: give it over Remote Control)}"
+    else
+      [ "$agent" = claude ] && _wt_seed_perms "$dir" "$auto" "$denypost" "$readdirs"  # trust + settings.local so an --auto/--deny-post session launches unattended
+      local hooks=""; [ "$agent" = claude ] && hooks="$(_wt_state_prepare "$sid")"
+      local cmd; cmd="$(_wt_agent_cmd "$agent" "$label" new "$task" "$auto" "$denypost" "$model" "$hooks")"
+      _wt_hook agent-launch "$sid" "$dir" "$agent" new 9>&-
+      tmux new-session -d -s "$sid" -c "$dir" "$cmd" 9>&-
+    fi
+  } 9>>"$lock"
   _wt_apply_color "$sid" "$agent"   # give the session its (dashboard-matching) prompt-bar colour
   echo "worktree: $dir  (branch $branch, $basedesc)"
   echo "$agent:   $label   |   tmux: $sid${task:+   (task: $task)}"
@@ -154,20 +165,29 @@ wt-resume() {
     model="$WT_DEFAULT_MODEL"
     _wt_model_set "$sid" "$model"
   fi
-  if tmux has-session -t "=$sid" 2>/dev/null; then
-    echo "session already running: $sid"
-    # A task can only ride along with a LAUNCH. Say that rather than dropping it:
-    # a silently ignored --task is how work goes missing.
-    [ -n "$task" ] && echo "  (--task ignored: the session is already running — talk to it over Remote Control)"
-  elif [ -n "${WT_NO_LAUNCH:-}" ]; then
+  if [ -n "${WT_NO_LAUNCH:-}" ] && ! tmux has-session -t "=$sid" 2>/dev/null; then
     echo "would resume: $label ($agent${model:+, model $model}) in $dir${task:+   (task: $task)} [no-launch]"; return 0
-  else
-    [ "$agent" = claude ] && _wt_seed_perms "$dir" "$auto" "$denypost" "$readdirs"  # idempotent: re-assert trust + settings.local before relaunch
-    _wt_hook agent-launch "$sid" "$dir" "$agent" resume
-    tmux new-session -d -s "$sid" -c "$dir" "$(_wt_agent_cmd "$agent" "$label" resume "$task" "$auto" "$denypost" "$model")"
-    _wt_apply_color "$sid" "$agent"   # re-apply the prompt-bar colour (it isn't persisted)
-    echo "resumed: $label ($agent)  (tmux $sid)${task:+   (task: $task)}"
   fi
+  # One launch at a time (see state.sh); fd 9 is closed for what outlives this call.
+  local lock; lock="$(_wt_launch_lockfile "$sid")"
+  {
+    _wt_launch_wait "$sid" "$lock"
+    if tmux has-session -t "=$sid" 2>/dev/null; then
+      echo "session already running: $sid"
+      # A task can only ride along with a LAUNCH. Say that rather than dropping it:
+      # a silently ignored --task is how work goes missing.
+      [ -n "$task" ] && echo "  (--task ignored: the session is already running — talk to it over Remote Control)"
+    elif [ -n "${WT_NO_LAUNCH:-}" ]; then
+      echo "would resume: $label ($agent) [no-launch]"   # it stopped while we looked
+    else
+      [ "$agent" = claude ] && _wt_seed_perms "$dir" "$auto" "$denypost" "$readdirs"  # idempotent: re-assert trust + settings.local before relaunch
+      local hooks=""; [ "$agent" = claude ] && hooks="$(_wt_state_prepare "$sid")"
+      _wt_hook agent-launch "$sid" "$dir" "$agent" resume 9>&-
+      tmux new-session -d -s "$sid" -c "$dir" "$(_wt_agent_cmd "$agent" "$label" resume "$task" "$auto" "$denypost" "$model" "$hooks")" 9>&-
+      _wt_apply_color "$sid" "$agent" 9>&-   # re-apply the prompt-bar colour (it isn't persisted)
+      echo "resumed: $label ($agent)  (tmux $sid)${task:+   (task: $task)}"
+    fi
+  } 9>>"$lock"
   if [ -n "${TMUX:-}" ]; then tmux switch-client -t "=$sid";
   elif [ -t 1 ]; then tmux attach -t "=$sid";
   else echo "attach with: tmux attach -t =$sid"; fi
@@ -488,6 +508,7 @@ wt-rm() {
     git -C "$repo" branch -d "$branch" 2>/dev/null
     rm -f "$WT_META/$sid.agent" "$WT_META/$sid.flags" "$WT_META/$sid.model" "$WT_META/$sid.priority" "$WT_META/$sid.idle_since" "$WT_META/$sid.parked" "$WT_META/$sid.readdirs" "$WT_META/$sid.handoff"
   fi
+  _wt_state_rm "$sid"
   # TOMBSTONE the dashboard session metadata (if any) so a CLI delete is just as
   # restorable as a dashboard delete: move $WT_SESSIONS_DIR/<sid>.json -> archive/
   # with deletedAt (preserves branch/agent/model/priority/task/source). The Claude
