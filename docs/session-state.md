@@ -126,6 +126,12 @@ A real session in a throwaway repository, started detached in tmux with
 `--settings <hooks file>` and a task, in the default permission mode. Recorded
 on 2026-12-29 with a hooks file of its own, not through `wt-new`.
 
+The same version was then run through `wt-new` and `wt-resume`, watched through
+`/api/sessions`: a permission prompt, a question, Esc, No, a finished turn and a
+background subagent's prompt each showed the state in the table above, with
+`stateSource: "events"`. After a killed session was resumed, the old process's
+`SessionEnd` arrived *after* the new `SessionStart`; its launch id kept it out.
+
 | Step | Events, in order |
 |---|---|
 | Detached launch with `--settings` and a task | starts, the task arrives: `SessionStart` (`startup`), `UserPromptSubmit` |
