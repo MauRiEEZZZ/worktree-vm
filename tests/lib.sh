@@ -56,6 +56,9 @@ t_use_stubs() {  # copy named stubs from tests/stubs into the test PATH
 
 # ---- helpers ---------------------------------------------------------------------
 ttmux() { "$T_STUBS/tmux" "$@"; }   # explicit: tmux on the test-private socket
+# The operator's own watcher/dashboard settings must not leak into a server the tests start.
+unset PR_REVIEW_WATCH PR_REVIEW_DRYRUN PR_REVIEW_OWNER PR_REVIEW_ORIGINS PR_REVIEW_MODEL PR_REVIEW_CODEX_MODEL PR_REVIEW_POLL_MS WT_CLONE_PATHS
+
 t_sandbox_home() { HOME="$T_HOME"; export HOME; }
 
 # ---- dashboard watcher harness ------------------------------------------------------
@@ -77,20 +80,24 @@ t_dash_home() {
   mkdir -p "$T_HOME"
   local l body=""
   for l in "$@"; do body="$body echo '$l';"; done
-  printf 'wt-repos() {%s }\nwt-new() { printf "%%s\\n" "$*" >> "$HOME/wt-new.calls"; }\n' "$body" > "$T_HOME/.bashrc"
+  printf 'wt-repos() {%s }\nwt-new() { printf "%%q " "$@" >> "$HOME/wt-new.calls"; printf "\\n" >> "$HOME/wt-new.calls"; }\n' "$body" > "$T_HOME/.bashrc"
   mkdir -p "$T_GH_DIR"
   cat > "$T_STUBS/gh" <<'GHEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$T_GH_CALLS"
 d="$T_GH_DIR"
 case "$1 $2" in
-  "search prs") cat "$d/search.json" 2>/dev/null || echo '[]' ;;
+  "search prs")
+    [ -f "$d/delay" ] && sleep "$(cat "$d/delay")"
+    if [ -f "$d/search.rc" ]; then echo 'search failed' >&2; exit "$(cat "$d/search.rc")"; fi
+    cat "$d/search.json" 2>/dev/null || echo '[]' ;;
   "pr view")
     n="$3"
     case "$*" in
-      *baseRefName*|*headRefOid*) cat "$d/pr-$n.json" 2>/dev/null || echo '{}' ;;
-      *headRefName*)              sed -n 's/.*"headRefName":"\([^"]*\)".*/\1/p' "$d/pr-$n.json" 2>/dev/null ;;
-      *)                          echo 'A pull request title' ;;
+      # on-poll-view / on-create-lookup: a script a test can have run at that moment (to click a deny)
+      *baseRefName*|*headRefOid*) [ -f "$d/on-poll-view" ] && bash "$d/on-poll-view"; cat "$d/pr-$n.json" 2>/dev/null || echo '{}' ;;
+      *headRefName*)              [ -f "$d/on-create-lookup" ] && bash "$d/on-create-lookup"; sed -n 's/.*"headRefName":"\([^"]*\)".*/\1/p' "$d/pr-$n.json" 2>/dev/null ;;
+      *)                          [ -f "$d/on-create-lookup" ] && bash "$d/on-create-lookup"; echo 'A pull request title' ;;
     esac ;;
   "api graphql")
     if [ -f "$d/graphql.rc" ]; then echo 'graphql failed' >&2; exit "$(cat "$d/graphql.rc")"; fi
@@ -104,7 +111,7 @@ t_gh_search() { mkdir -p "$T_GH_DIR"; printf '%s\n' "$1" > "$T_GH_DIR/search.jso
 t_gh_pr() { mkdir -p "$T_GH_DIR"; printf '{"headRefName":"%s","headRefOid":"%s","baseRefName":"%s"}\n' "$2" "$3" "${4:-main}" > "$T_GH_DIR/pr-$1.json"; }
 t_dash_start() {
   : > "$T_DASH_LOG"
-  PORT=0 WT_SESSIONS_DIR="$T_HOME/.wt-sessions" PR_REVIEW_POLL_MS=3600000 DIGEST=0 node "$T_REPO/dashboard/server.js" >> "$T_DASH_LOG" 2>&1 &
+  PORT=0 WT_SESSIONS_DIR="$T_HOME/.wt-sessions" PR_REVIEW_POLL_MS="${T_POLL_MS:-3600000}" DIGEST=0 node "$T_REPO/dashboard/server.js" >> "$T_DASH_LOG" 2>&1 &
   T_DASH_PID=$!
   local i
   for i in $(seq 1 100); do
@@ -117,7 +124,19 @@ t_dash_start() {
 t_dash_wait_poll() {   # wait until the Nth poll (default 1) has finished
   local n="${1:-1}" i
   for i in $(seq 1 200); do
-    [ "$(grep -c '\[pr-review\] poll done' "$T_DASH_LOG")" -ge "$n" ] && return 0
+    if [ "$(grep -c '\[pr-review\] poll done' "$T_DASH_LOG")" -ge "$n" ]; then
+      # The server starts `bash -ic wt-new` detached and logs "poll done" without waiting for it:
+      # wait until every session the log says was started has left its call behind, or a test
+      # that reads wt-new.calls right away sees too little (and a "nothing starts" proves nothing).
+      local want have j
+      want="$(grep -c '\[pr-review\] started' "$T_DASH_LOG")"
+      for j in $(seq 1 100); do
+        have="$(cat "$T_HOME/wt-new.calls" 2>/dev/null | grep -c . || true)"
+        [ "${have:-0}" -ge "$want" ] && return 0
+        sleep 0.1
+      done
+      t_fail "wt-new was not called for every started session: $(cat "$T_DASH_LOG")"; return 1
+    fi
     sleep 0.1
   done
   t_fail "poll $n did not finish: $(cat "$T_DASH_LOG")"; return 1

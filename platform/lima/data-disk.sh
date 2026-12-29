@@ -32,7 +32,9 @@
 #                          use, and a session with no network has no pnpm at all
 #                          AND the PR-review watcher's review-seen.json ledger —
 #                          lose that and the watcher re-spawns a review session
-#                          for every PR it had already handled
+#                          for every PR it had already handled — AND
+#                          review-origins.json, the allow/deny clicks from the
+#                          dashboard: lose that and a denied origin is followed again
 #   sessions.meta_dir      dashboard session metadata + tombstones in archive/ —
 #                          lose it and nothing is restorable with fidelity
 #   ~/.claude.json (FILE)  Claude Code's folder-trust list — without it every

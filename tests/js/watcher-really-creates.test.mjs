@@ -53,7 +53,7 @@ test('the watcher gets all the way to starting a session, not just to deciding t
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], {
     env: {
       ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PATH: `${bin}:${process.env.PATH}`, PORT: String(port),
-      PR_REVIEW_OWNER: 'example-org', PR_REVIEW_POLL_MS: '3600000', DIGEST: '0',
+      PR_REVIEW_OWNER: 'example-org', PR_REVIEW_ORIGINS: '', PR_REVIEW_POLL_MS: '3600000', DIGEST: '0',
       // no PR_REVIEW_DRYRUN: the whole point is to run the path the dry run skips
     },
   });

@@ -182,7 +182,8 @@ route.
 `dashboard/public/index.html` is one self-contained file: no `package.json`, no bundler
 configuration, zero external `<script src>`, zero external stylesheets, zero `import` or
 `require`. `dashboard/server.js` imports four standard-library modules — `http`,
-`child_process`, `fs`, `path` — and nothing from npm.
+`child_process`, `fs`, `path` — and nothing from npm. (Since the PR-review origin filter it
+also loads `./review-origins.js`, a file of the dashboard's own with no imports; the finding stands.)
 
 **O16 — The board is rebuilt wholesale on every tick.** `load()` assigns
 `list.innerHTML` with the rendered sections, on a timer whose default is five seconds. The

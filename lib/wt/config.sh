@@ -5,7 +5,9 @@ WT_CONFIG_DIR="${WT_CONFIG_DIR:-$HOME/.config/wt}"
 
 # Auto-regenerate the derived env when the config changed since it was generated.
 if [ -f "$WT_CONFIG_DIR/config.yaml" ] && [ "$WT_CONFIG_DIR/config.yaml" -nt "$WT_CONFIG_DIR/env.sh" ]; then
-  bash "$WT_ROOT_DIR/lib/config/generate-env.sh" >/dev/null 2>&1 || true
+  # stderr stays visible: a config the generator refuses (an origin it cannot read) must not be
+  # swallowed, or the old env files keep being used without a word
+  bash "$WT_ROOT_DIR/lib/config/generate-env.sh" >/dev/null || true
 fi
 [ -f "$WT_CONFIG_DIR/env.sh" ] && . "$WT_CONFIG_DIR/env.sh"
 

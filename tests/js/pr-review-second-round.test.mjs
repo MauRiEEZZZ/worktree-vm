@@ -37,7 +37,7 @@ echo '[]'
   const child = spawn(process.execPath, [join(repo, 'dashboard', 'server.js')], {
     env: {
       ...process.env, HOME: home, WT_SESSIONS_DIR: join(home, '.wt-sessions'), PATH: `${bin}:${process.env.PATH}`, PORT: String(port),
-      PR_REVIEW_OWNER: 'example-org', PR_REVIEW_DRYRUN: '1', PR_REVIEW_POLL_MS: '3600000', DIGEST: '0',
+      PR_REVIEW_OWNER: 'example-org', PR_REVIEW_ORIGINS: '', PR_REVIEW_DRYRUN: '1', PR_REVIEW_POLL_MS: '3600000', DIGEST: '0',
     },
   });
   let out = '', err = '';

@@ -6,6 +6,7 @@
 // generated from ~/.config/wt/config.yaml by lib/config/generate-env.sh).
 'use strict';
 const http = require('http');
+const ORIGINS = require('./review-origins');
 const { execFile, spawn } = require('child_process');
 const { readState } = require('./session-state');
 const fs = require('fs');
@@ -46,12 +47,17 @@ function renderTemplate(tpl, vars) {
 let CLONE_PATHS = {};
 try { CLONE_PATHS = JSON.parse(process.env.WT_CLONE_PATHS || '{}'); } catch {}
 // PR-review watcher: periodically ask GitHub for PRs where review is requested from
-// the authenticated user and auto-start a review dev-session for each (in the
-// matching repo). Needs PR_REVIEW_OWNER; without it the watcher stays off.
+// the authenticated user and auto-start a review dev-session for each one whose ORIGIN
+// (owner or owner/repo) is allowed (in the matching repo). The origins come from
+// PR_REVIEW_ORIGINS and PR_REVIEW_OWNER plus the toggles clicked in the dashboard; with
+// none allowed the watcher makes no GitHub call at all.
 const PR_REVIEW_WATCH = process.env.PR_REVIEW_WATCH !== '0';          // on by default; PR_REVIEW_WATCH=0 disables
 const PR_REVIEW_DRYRUN = process.env.PR_REVIEW_DRYRUN === '1';        // log what it would create, don't spawn
 const PR_REVIEW_POLL_MS = Number(process.env.PR_REVIEW_POLL_MS) || 300000;  // own background cadence (default 5 min)
-const PR_REVIEW_OWNER = process.env.PR_REVIEW_OWNER || '';            // org/user to scope the search to; empty = watcher off
+const PR_REVIEW_OWNER = process.env.PR_REVIEW_OWNER || '';            // one org/user, counted as a single allow entry
+const PR_REVIEW_ORIGINS = process.env.PR_REVIEW_ORIGINS || '';        // owner[/repo]=allow|deny,... (see review-origins.js)
+const REVIEW_SEARCH_LIMIT = 1000;                                      // gh's maximum for `gh search`
+const REVIEW_ORIGINS_FILE = path.join(WT_META, 'review-origins.json'); // toggles clicked in the dashboard; overlays the config
 // Model for WATCHER review sessions — its OWN key (github.review_model), not
 // agents.review_model: the watcher reviews someone else's PR, the owner reads
 // the report and decides, so a missed nuance costs no lead time (unlike the
@@ -100,14 +106,16 @@ function run(cmd, args, opts = {}) {
       (err, stdout, stderr) => resolve({ err, out: (stdout || '').toString(), errOut: (stderr || '').toString() }));
   });
 }
-function bashi(command) { return run('bash', ['-ic', command]); } // loads the wt-* helpers from ~/.bashrc
+// SIGKILL on timeout: an interactive bash ignores SIGTERM, so a hung ~/.bashrc or wt-* helper would
+// outlive the timeout and, with polls no longer overlapping, stall the watcher for good.
+function bashi(command) { return run('bash', ['-ic', command], { killSignal: 'SIGKILL' }); } // loads the wt-* helpers from ~/.bashrc
 // Start a wt-* helper (a function from the interactive shell's ~/.bashrc) detached, with its arguments
 // passed AS arguments. They used to be interpolated into the command line inside double quotes
 // (JSON.stringify), where bash still expands $(...) and backticks: a PR's branch name, which anyone
 // who can get a review requested on a PR chooses, ran as a command in the VM.
 function spawnWt(fn, args) { spawn('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], { detached: true, stdio: 'ignore' }).unref(); }
 // The same, waiting for the answer (the interactive shell is still what loads the wt-* functions).
-function bashiArgs(fn, args) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)]); }
+function bashiArgs(fn, args, opts = { killSignal: 'SIGKILL' }) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], opts); }
 function gh(args) { return run('gh', args); }
 function slugify(s) {
   return (s || '').toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '')
@@ -230,7 +238,8 @@ function sessionState(sid, running, pane) {
   return out;
 }
 function sidOf(key, name) { return `${key}--${name}`; }
-function splitSid(sid) { const i = sid.indexOf('--'); return i < 0 ? null : { key: sid.slice(0, i), name: sid.slice(i + 2) }; }
+// A part that starts with '-' would reach a wt-* helper as an option, whatever the quoting.
+function splitSid(sid) { const i = sid.indexOf('--'); if (i < 0) return null; const key = sid.slice(0, i), name = sid.slice(i + 2); return (!key || !name || key.startsWith('-') || name.startsWith('-')) ? null : { key, name }; }
 
 // --- repo registry (single source of truth = `wt-repos`) -------------------
 // Cached, but invalidated when the config file's mtime changes — a config edit
@@ -415,7 +424,11 @@ async function refTitle(ref) {
   const { out } = await gh([ref.kind === 'pr' ? 'pr' : 'issue', 'view', String(ref.number), '--repo', ref.repo, '--json', 'title', '-q', '.title']);
   return (out || '').trim();
 }
-async function createSession(body) {
+// `allowed`, if given, is asked once more right before the session is written and spawned, with
+// nothing awaited in between: the lookups above take seconds, and a deny clicked meanwhile wins.
+// `forcedRef`, if given, is the PR the caller already knows this session is for ({url, repo, kind, number});
+// it is an argument of the caller, never read from the request body.
+async function createSession(body, allowed, forcedRef) {
   const repos = await getRepos();
   const key = body.repo;                                  // REQUIRED — the work repo is explicit,
   if (!key || !repos[key]) return { error: 'pick a repo' }; // never inferred from the URL
@@ -427,16 +440,25 @@ async function createSession(body) {
   const promptText = (body.prompt || '').trim();
   let task = promptText;
   let name = body.name && slugify(body.name);
-  const ref = parseGitHubRef(promptText);                 // URL is reference/context + naming only
+  // The repo key is looked up again here, after the caller's checks: if it now names another repository
+  // (a config edit during the poll) the PR that was checked is not this one.
+  if (forcedRef && repos[key].toLowerCase() !== String(forcedRef.repo).toLowerCase()) return { error: `repo ${key} no longer maps to ${forcedRef.repo}` };
+  // The caller that already knows which PR this is (the watcher, which checked its origin) says so;
+  // otherwise the first GitHub URL in the prompt is the reference, which is only right when the
+  // prompt is the user's own: a PR title written by someone else can carry any link.
+  const ref = forcedRef || parseGitHubRef(promptText);    // URL is reference/context + naming only
   let title = '';
-  if (ref) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
+  // (the watcher names its session and writes the whole prompt itself: no title lookup, which only widens the window above)
+  if (ref && !(forcedRef && name)) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
   if (!name && task) name = slugify(task.split('\n')[0].split(/\s+/).slice(0, 6).join(' '));
   if (!name) return { error: 'enter a task or URL' };
   // If it's a PR in THIS repo, work on its existing branch (don't create a new feat/<name>).
   let existingBranch = '';
   if (!fromRef && ref && ref.kind === 'pr' && ref.repo.toLowerCase() === repos[key].toLowerCase()) {
-    const { out } = await gh(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'headRefName', '-q', '.headRefName']);
-    existingBranch = (out || '').trim();
+    // The watcher already read the head it checked: use that one, a second lookup that fails would start the
+    // session on a fresh branch off the default branch while the PR is recorded as reviewed.
+    if (ref.headRef) existingBranch = String(ref.headRef).trim();
+    else { const { out } = await gh(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'headRefName', '-q', '.headRefName']); existingBranch = (out || '').trim(); }
     // Git allows a branch in only one worktree; if it's already checked out, wt-new --branch
     // would fail silently and leave a broken metadata-only session. Fail clearly instead.
     if (existingBranch && await branchCheckedOut(key, existingBranch)) {
@@ -466,6 +488,11 @@ async function createSession(body) {
   }
   const sid = sidOf(key, name);
   if (fs.existsSync(path.join(WT_TREES, key, name))) return { error: 'session already exists' };
+  // wt-new refuses a branch name that starts with '-' (git would read it as an option), but it runs
+  // detached with its output discarded: refuse here, before anything is recorded as started.
+  if ((existingBranch && existingBranch.startsWith('-')) || (fromRef && String(fromRef).startsWith('-'))) return { error: `refusing a branch name that starts with '-': ${existingBranch || fromRef}` };
+  if (forcedRef && repos[key].toLowerCase() !== String(forcedRef.repo).toLowerCase()) return { error: `repo ${key} no longer maps to ${forcedRef.repo}` };   // asked again, with nothing awaited since
+  if (allowed && !allowed()) return { error: 'origin denied while the session was being prepared', denied: true };
   writeMeta(sid, {
     repo: key, name, agent, auto, denyPost, priority: priority || 'p2', sourceUrl: ref ? ref.url : null, sourceRepo: ref ? ref.repo : null,
     sourceNumber: ref ? ref.number : null, sourceKind: ref ? ref.kind : null,
@@ -486,11 +513,45 @@ async function createSession(body) {
 
 // --- PR-review watcher -----------------------------------------------------
 // Periodically ask GitHub for open PRs where review is requested from the authenticated
-// user (scoped to PR_REVIEW_OWNER); for each PR in a known repo, auto-start a review
+// user (all of them, then filtered by origin, see effectiveRules); for each PR in a known repo, auto-start a review
 // dev-session (on the PR's branch) with a "review + ask before posting" prompt.
 // A persistent ledger (review-seen.json) makes it idempotent per REVIEWED STATE, not per
 // PR: it records the head SHA each round was started on, so the same request is never
 // handled twice, while new commits from the author DO get a fresh round.
+// The ledger and the session lookup are below, after the origin rules the watcher filters by.
+
+// --- the origin rules the watcher filters by ---
+// The origin rules in force: the config's (PR_REVIEW_ORIGINS, PR_REVIEW_OWNER) with the
+// toggle file laid over them, read fresh every time so a click needs no restart and a
+// provision, which rewrites the env file but not this one, cannot undo it.
+const CONFIG_RULES = ORIGINS.parseRules(PR_REVIEW_ORIGINS, PR_REVIEW_OWNER);
+for (const msg of CONFIG_RULES.problems) console.warn(`wt-dashboard: ${msg}`);
+// null when the file is there but cannot be read: an allow-list that cannot read its
+// own deny entries must not run on a guess, so the poll stops and says so.
+function readToggles() {
+  let raw;
+  try { raw = fs.readFileSync(REVIEW_ORIGINS_FILE, 'utf8'); } catch (e) {
+    // ENOENT is also what a dangling symlink answers: only a path that is really not there is "no file yet"
+    if (e && e.code === 'ENOENT') { try { fs.lstatSync(REVIEW_ORIGINS_FILE); return null; } catch { return {}; } }
+    return null;
+  }
+  // an entry that cannot be read makes the whole file unreadable (see validToggles)
+  // JSON.parse keeps only the last of two equal keys, so a hand-edited {"o/x":"deny","o/x":"allow"} would lose
+  // its deny without a word: a file with a repeated key (any case) is unreadable as a whole.
+  // (compared decoded: "owner\/repo" and "owner/repo" are the same key)
+  try {
+    const keys = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"\s*:/g)].map(m => JSON.parse(`"${m[1]}"`).toLowerCase());
+    if (new Set(keys).size !== keys.length) return null;
+    const o = JSON.parse(raw); return ORIGINS.validToggles(o) ? o : null;
+  } catch { return null; }
+}
+function effectiveRules() { const t = readToggles(); return t === null ? null : ORIGINS.mergeToggles(CONFIG_RULES.rules, t); }
+// Is this repository still allowed? Asked again just before the watcher acts (the calls in
+// between take seconds): a deny clicked meanwhile wins. An unreadable toggle file is "no".
+function stillAllowed(full) { const r = effectiveRules(); return r !== null && ORIGINS.matchOrigin(r, full).allowed; }
+let POLL = { at: 0, error: null };   // how the last poll ended; the list shown in the dashboard is only as fresh as that
+let UNLISTED = new Map();   // origins that asked for a review in the last poll and match no rule: owner/repo -> { pr, title, at, registered }
+// --- the ledger (review-seen.json), see the description above ---
 function readSeen() { try { return JSON.parse(fs.readFileSync(REVIEW_SEEN, 'utf8')); } catch { return {}; } }
 function writeSeen(o) { try { fs.mkdirSync(WT_META, { recursive: true }); fs.writeFileSync(REVIEW_SEEN, JSON.stringify(o, null, 2)); } catch {} }
 // main-clone path for a repo key (mirrors the bash _wt_clonepath: config override wins)
@@ -571,6 +632,8 @@ function existingReviewsLines(number, repoFull) {
     `In the review body, give the count: N new inline findings, M already raised by others.`,
   ];
 }
+// A word for a shell command line: left alone when it is made of safe characters, else single-quoted.
+const shq = w => /^[A-Za-z0-9._\/-]+$/.test(w) ? w : `'${String(w).replace(/'/g, `'\\''`)}'`;
 function reviewPrompt(pr, repoFull, since, baseRef) {
   return [
     `You have been asked to review GitHub pull request #${pr.number} in ${repoFull}: "${pr.title}".`,
@@ -598,7 +661,7 @@ function reviewPrompt(pr, repoFull, since, baseRef) {
     // lib/wt/codex-review.sh drops stray arguments, falls back to the repo's real
     // default branch when the base is missing, and says on its first line whether
     // Codex ran — so a run that failed cannot be reported as a clean one.
-    `Also get an INDEPENDENT second opinion from Codex on the same diff. Run EXACTLY this command, with nothing appended to it: bash ${CODEX_REVIEW}${baseRef ? ` --base origin/${baseRef}` : ''}${PR_REVIEW_CODEX_MODEL ? ` --model ${PR_REVIEW_CODEX_MODEL}` : ''}  Its first line tells you whether Codex ran (CODEX SECOND OPINION: ran / NOTHING TO REVIEW / DID NOT RUN); only 'ran' is a Codex opinion. On DID NOT RUN, say so in your report rather than silently reviewing alone, and never write that Codex found nothing. The helper wraps the first-class 'codex review' subcommand; do NOT look for codex MCP tools (codex no longer serves MCP) and do not fall back to 'codex exec'.`,
+    `Also get an INDEPENDENT second opinion from Codex on the same diff. Run EXACTLY this command, with nothing appended to it: bash ${CODEX_REVIEW}${baseRef ? ` --base ${shq('origin/' + baseRef)}` : ''}${PR_REVIEW_CODEX_MODEL ? ` --model ${PR_REVIEW_CODEX_MODEL}` : ''}  Its first line tells you whether Codex ran (CODEX SECOND OPINION: ran / NOTHING TO REVIEW / DID NOT RUN); only 'ran' is a Codex opinion. On DID NOT RUN, say so in your report rather than silently reviewing alone, and never write that Codex found nothing. The helper wraps the first-class 'codex review' subcommand; do NOT look for codex MCP tools (codex no longer serves MCP) and do not fall back to 'codex exec'.`,
     // A configured slug can go stale between codex releases. Through the helper a refused
     // model is no longer a codex usage error the reviewer reads raw: it arrives as
     // "DID NOT RUN: codex review exited N" with codex's stderr underneath. Tell the
@@ -617,18 +680,46 @@ function reviewPrompt(pr, repoFull, since, baseRef) {
 }
 async function pollReviewRequests() {
   try {
+    const rules = effectiveRules();
+    if (rules === null) { POLL = { at: Date.now(), error: `${REVIEW_ORIGINS_FILE} cannot be read` }; console.error(`[pr-review] ${REVIEW_ORIGINS_FILE} cannot be read — not polling until it can`); return; }
+    // Nothing allowed = nothing to follow: no GitHub call. (PR_REVIEW_WATCH=0 is the real off switch.)
+    if (![...rules.values()].some(r => r.state === 'allow')) { POLL = { at: Date.now(), error: null }; UNLISTED = new Map(); return; }
     const repos = await getRepos();
+    // An empty registry is wt-repos failing or hanging (or nothing registered): every allowed PR would be
+    // skipped as "not in the wt registry" and the poll would look like a success. Say so instead.
+    if (!Object.keys(repos).length) { POLL = { at: Date.now(), error: 'the repository registry (wt-repos) is empty or could not be read' }; console.error('[pr-review] the repository registry (wt-repos) is empty or could not be read — poll stopped'); return; }
     const byFull = {};                                   // owner/x -> registry key
     for (const k of Object.keys(repos)) byFull[repos[k].toLowerCase()] = k;
-    const { out, err } = await gh(['search', 'prs', '--owner', PR_REVIEW_OWNER, '--review-requested=@me',
-      '--state', 'open', '--json', 'number,title,url,repository', '--limit', '50']);
-    if (err) { console.error('[pr-review] gh search failed:', (err && err.message) || err); return; }
-    let prs; try { prs = JSON.parse(out); } catch { return; }
+    // ALL the review requests addressed to the user, then filtered by origin below: the
+    // search is no longer scoped to one owner.
+    const { out, err } = await gh(['search', 'prs', '--review-requested=@me',
+      '--state', 'open', '--json', 'number,title,url,repository', '--limit', String(REVIEW_SEARCH_LIMIT)]);
+    if (err) { POLL = { at: Date.now(), error: 'gh search failed' }; console.error('[pr-review] gh search failed:', (err && err.message) || err); return; }
+    let prs; try { prs = JSON.parse(out); } catch { POLL = { at: Date.now(), error: 'gh search answered something unreadable' }; console.error('[pr-review] gh search answered something unreadable'); return; }
+    // The origin filter runs AFTER the search, so a result set cut at the limit could
+    // hide an allowed PR without a word. The limit is gh's maximum; say so if it is hit.
+    const truncated = prs.length >= REVIEW_SEARCH_LIMIT;
+    if (truncated) console.error(`[pr-review] search returned the limit (${REVIEW_SEARCH_LIMIT}) — results may be incomplete`);
+    const unlisted = new Map();
+    let lookupFailed = 0;               // PRs whose head could not be read this poll
+    let startFailed = 0;                // sessions that could not be started this poll
     const seen = readSeen();
     const existing = existingSessionPrs();            // PRs already worked on (by metadata)
     for (const pr of prs) {
       const full = ((pr.repository && pr.repository.nameWithOwner) || '').toLowerCase();
       const ledgerKey = `${full}#${pr.number}`;
+      // Origin first, before anything costs a call: an allow-list, so an origin that
+      // matches no entry starts nothing and is remembered for the dashboard to offer.
+      // The rules are read again for every PR: a deny clicked while this poll runs (a slow
+      // search, a long list) must stop what it has not started yet.
+      const rulesNow = effectiveRules();
+      if (rulesNow === null) { POLL = { at: Date.now(), error: `${REVIEW_ORIGINS_FILE} cannot be read` }; console.error(`[pr-review] ${REVIEW_ORIGINS_FILE} cannot be read — poll stopped`); return; }
+      const om = ORIGINS.matchOrigin(rulesNow, full);
+      if (!om.allowed) {
+        console.log(`[pr-review] skip ${ledgerKey} (origin ${full}: ${om.rule ? `denied by ${om.rule}` : 'not on the list'})`);
+        if (!om.rule) unlisted.set(full, { pr: pr.number, title: pr.title || '', at: Date.now(), registered: !!byFull[full] });
+        continue;
+      }
       const key = byFull[full];
       if (!key) { console.log(`[pr-review] skip ${ledgerKey} (repo not in wt registry)`); continue; }
       // The head SHA — not the mere existence of a ledger entry — decides whether
@@ -636,17 +727,25 @@ async function pollReviewRequests() {
       // after the author pushed fixes and re-requested review, the PR came back in
       // this very search and was skipped forever, so round two never started
       // (measured 2026-09-03; two PRs sat waiting).
-      const { out: hj } = await gh(['pr', 'view', String(pr.number), '--repo', pr.repository.nameWithOwner,
+      const { out: hj, err: headErr } = await gh(['pr', 'view', String(pr.number), '--repo', pr.repository.nameWithOwner,
         '--json', 'headRefName,headRefOid,baseRefName']);
       let head = {}; try { head = JSON.parse(hj || '{}'); } catch {}
       const headRef = (head.headRefName || '').trim();
       const headSha = (head.headRefOid || '').trim();
+      // A PR whose head could not be read is not checked at all: a handled PR would be skipped as "no new
+      // commits" (a rate limit looks like a quiet day) and a new one would start on a fresh branch, not on
+      // the PR. Counted, so the poll's status says so.
+      if (headErr || !headSha || !headRef) { lookupFailed++; console.error(`[pr-review] ${ledgerKey}: could not read the PR's head (${(headErr && headErr.message || 'empty answer').split('\n')[0]}) — not checked this poll`); continue; }
       const baseRef = (head.baseRefName || '').trim();   // what Codex reviews against
       const prev = seen[ledgerKey];
-      // No head SHA (a gh hiccup) -> fall back to the old behaviour and skip a PR we
-      // have already handled, rather than guessing that it moved and spawning twice.
-      if (prev && (!headSha || prev.headSha === headSha)) continue;
-      const round = prev ? (prev.round || 1) + 1 : 1;
+      // Nothing to do for a PR we have already handled at this head.
+      if (prev && prev.headSha === headSha) continue;
+      // (a skip below must not carry the error of an earlier failed start: that would make the next real
+      // round look like round one again)
+      const { error: _err, ...prevOk } = prev || {};
+      // an entry that records a failed start (an error, and no session of its own) is a first review that
+      // never ran (see the create-failed branch below), not an earlier round
+      const round = prev && !(prev.error && !prev.sid && !prev.headSha) ? (prev.round || 1) + 1 : 1;
       const since = prev && prev.headSha && prev.headSha !== headSha ? prev.headSha : null;
       if (since) console.log(`[pr-review] ${ledgerKey} moved ${since.slice(0, 8)} -> ${headSha.slice(0, 8)}, round ${round}`);
       // Dedup: don't duplicate a PR you already have a session for — but a repeat round
@@ -656,7 +755,9 @@ async function pollReviewRequests() {
       // skipped: session-exists` and nothing told the session holding it.
       const ownerSid = existing.get(ledgerKey);
       if (ownerSid) {
-        seen[ledgerKey] = { ...prev, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
+        // checked BEFORE the ledger is written: a round that was only suppressed must still be owed
+        if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
+        seen[ledgerKey] = { ...prevOk, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
         if (since) {
           handOff(ownerSid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
           console.log(`[pr-review] ${ledgerKey}: new commits since ${since.slice(0, 8)} — handed to ${ownerSid} (round ${round})`);
@@ -673,7 +774,8 @@ async function pollReviewRequests() {
       // one-shot bug stayed invisible for weeks; this one is on the dashboard.
       const holder = await worktreeForBranch(key, headRef);
       if (holder) {
-        seen[ledgerKey] = { ...prev, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
+        if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
+        seen[ledgerKey] = { ...prevOk, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
         const hsid = since ? sidOfWorktree(holder) : null;
         if (hsid) handOff(hsid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
         console.log(since
@@ -682,23 +784,34 @@ async function pollReviewRequests() {
         continue;
       }
       // One review session per PR (on the PR branch, --auto --deny-post + Remote
-      // Control). It gets a second opinion from Codex via the codex MCP server (added user-
-      // scoped, uses the same `codex login` auth) — see reviewPrompt — so it's one session with
-      // two AI opinions, consolidated, and it asks before anything is posted.
+      // Control). It gets a second opinion from Codex via `codex review` (see reviewPrompt),
+      // so it's one session with two AI opinions, consolidated, and it asks before anything
+      // is posted.
       const name = round > 1 ? `review-${pr.number}-r${round}` : `review-${pr.number}`;
-      if (fs.existsSync(path.join(WT_TREES, key, name))) { seen[ledgerKey] = { sid: sidOf(key, name), headSha, round, at: Date.now() }; writeSeen(seen); continue; }
+      if (fs.existsSync(path.join(WT_TREES, key, name))) {
+        if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }   // before the ledger, like the other steps
+        seen[ledgerKey] = { sid: sidOf(key, name), headSha, round, at: Date.now() }; writeSeen(seen); continue;
+      }
       if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, name)} for ${ledgerKey} — "${pr.title}"${since ? ` (round ${round}, since ${since.slice(0, 8)})` : ''}`); continue; }
+      // (createSession asks again itself, right before it spawns; this earlier check only saves its lookups)
+      if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
-      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) });
+      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) }, () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number, headRef });
+      if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round, at: Date.now() }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${round})`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at
       // this commit" and the round would be lost until the author pushed again — a
       // transient gh failure silently costing a review. Leaving it means the next poll
       // retries, and the error is logged each time until it stops failing.
-      else { seen[ledgerKey] = { ...prev, error: r && r.error, at: Date.now() }; writeSeen(seen); console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
+      else { seen[ledgerKey] = { ...prev, error: r && r.error, at: Date.now() }; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
     }
-  } catch (e) { console.error('[pr-review] poll error:', (e && e.message) || e); }
+    UNLISTED = unlisted;
+    // a cut-off search is a poll that may have missed something: the panel says so
+    // a poll that finished but could not check or start everything is partial, not failed: the list is fresh, with gaps
+    const gaps = [startFailed ? `${startFailed} session(s) could not be started (see the service log)` : '', lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : '', truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : ''].filter(Boolean);
+    POLL = { at: Date.now(), error: gaps.length ? gaps.join('; ') : null, partial: gaps.length > 0 };
+  } catch (e) { POLL = { at: Date.now(), error: String((e && e.message) || e) }; console.error('[pr-review] poll error:', (e && e.message) || e); }
 }
 
 // --- attention digest ------------------------------------------------------
@@ -747,7 +860,7 @@ async function runDigest() {
 async function removeSession(sid, force) {
   const parts = splitSid(sid);
   if (!parts) return { error: 'invalid session id' };
-  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])]);
+  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])], { timeout: 0 });   // no limit: killing a long delete halfway (the timeout also closes its output, so its next write kills it) leaves a worktree without its session, or the reverse
   // strip the interactive-bash-without-tty noise so only the real git message shows
   const clean = (errOut || '').split('\n')
     .filter(l => !/terminal process group|no job control/i.test(l)).join('\n').trim();
@@ -871,6 +984,44 @@ function send(res, code, data, type) {
 function readBody(req) {
   return new Promise((resolve) => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } }); });
 }
+// --- review origins (the watcher's allow/deny list, clickable) ---------------
+// What the dashboard shows and changes. The state a click writes lives in
+// ~/.wt-meta/review-origins.json, NOT in the generated dashboard.env: a provision
+// regenerates that file and would undo it. The write goes through the same guard() as
+// every other mutating route (it runs before routing, at the top of the handler).
+function reviewOriginsView() {
+  const eff = effectiveRules();
+  if (eff === null) return null;
+  const anyAllowed = [...eff.values()].some(r => r.state === 'allow');
+  return {
+    enabled: PR_REVIEW_WATCH,                    // PR_REVIEW_WATCH is not 0
+    watching: PR_REVIEW_WATCH && anyAllowed,     // false while nothing is allowed: a poll then asks GitHub nothing
+    poll: POLL,                                  // when the last poll ran and how it ended: the list below is only as fresh as that
+    rules: [...eff].map(([origin, v]) => ({ origin, state: v.state, source: v.source })).sort((a, b) => a.origin.localeCompare(b.origin)),
+    // as of the last poll, but never an origin a rule has since been written for
+    unlisted: [...UNLISTED].filter(([origin]) => ORIGINS.matchOrigin(eff, origin).rule === null)
+      .map(([origin, v]) => ({ origin, lastPr: v.pr, title: v.title, lastSeen: v.at, registered: v.registered })).sort((a, b) => a.origin.localeCompare(b.origin)),
+  };
+}
+// state 'allow' | 'deny' sets the toggle, 'unset' removes it (the config's entry, if any, applies again).
+function setReviewOrigin(origin, state) {
+  const o = ORIGINS.validOrigin(origin);
+  if (!o) return { code: 400, error: 'origin must be owner or owner/repo' };
+  if (!['allow', 'deny', 'unset'].includes(state)) return { code: 400, error: 'state must be allow, deny or unset' };
+  const t = readToggles();
+  // Never overwrite a file we cannot read: it may hold deny entries we would silently drop.
+  if (t === null) return { code: 409, error: `${REVIEW_ORIGINS_FILE} cannot be read; fix or remove it first` };
+  // keys are normalised on read, so a hand-edited "Owner-A" is the same origin: drop every spelling
+  for (const k of Object.keys(t)) if (ORIGINS.validOrigin(k) === o) delete t[k];
+  if (state !== 'unset') t[o] = state;
+  try {
+    fs.mkdirSync(WT_META, { recursive: true });
+    const tmp = `${REVIEW_ORIGINS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(t, null, 2) + '\n');
+    fs.renameSync(tmp, REVIEW_ORIGINS_FILE);
+  } catch (e) { return { code: 500, error: `could not write the review origins: ${(e && e.code) || e}` }; }
+  return { code: 200 };
+}
 // --- request guard ---------------------------------------------------------
 // There is no login here, and there should not be one. The server binds to
 // loopback and is reached through the VM's port forward, so the only caller
@@ -949,6 +1100,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { sshHost: SSH_HOST, models: MODEL_CHOICES, agentDefault: AGENT_DEFAULT });
     if (req.method === 'GET' && p === '/api/recoverable') return send(res, 200, await listRecoverable());
     if (req.method === 'POST' && p === '/api/sessions/restore') { const r = await restoreSession((await readBody(req)).sid); return send(res, r.error ? 400 : 202, r); }
+    if (req.method === 'GET' && p === '/api/review-origins') {
+      const v = reviewOriginsView();
+      return v ? send(res, 200, v) : send(res, 500, { error: `${REVIEW_ORIGINS_FILE} cannot be read` });
+    }
+    if (req.method === 'POST' && p === '/api/review-origins') {
+      const body = (await readBody(req)) || {};   // a body of `null` is valid JSON and not an object
+      const r = setReviewOrigin(body.origin, body.state);
+      return r.error ? send(res, r.code, { error: r.error }) : send(res, 200, reviewOriginsView());
+    }
     if (req.method === 'GET' && p === '/api/digest') return send(res, 200, { enabled: DIGEST, model: DIGEST_MODEL, ...lastDigest });
     if (req.method === 'POST' && p === '/api/digest') { const d = await runDigest(); return send(res, 200, { enabled: DIGEST, ...d }); }
     if (req.method === 'GET' && p === '/api/sessions') return send(res, 200, await buildSessions());
@@ -1031,13 +1191,23 @@ const server = http.createServer(async (req, res) => {
 });
 // PORT=0 lets the OS pick a free port (tests do); the log line carries the one actually bound.
 server.listen(PORT, '127.0.0.1', () => console.log(`wt-dashboard on http://127.0.0.1:${server.address().port}`));
-if (PR_REVIEW_WATCH && PR_REVIEW_OWNER) {
-  console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, owner ${PR_REVIEW_OWNER}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
-  const tick = () => pollReviewRequests().finally(() => console.log('[pr-review] poll done'));
+if (PR_REVIEW_WATCH) {
+  // Always ticking: whether there is anything to follow is decided per poll, from the
+  // config and the toggle file, so the first origin allowed in the dashboard starts the
+  // watcher without a restart. A poll with nothing allowed makes no GitHub call.
+  const eff = effectiveRules();
+  const allowed = eff ? [...eff.values()].filter(r => r.state === 'allow').length : 0;
+  console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, ${!eff ? `not polling: ${REVIEW_ORIGINS_FILE} cannot be read` : allowed ? `${allowed} allowed origin(s)` : 'idle until an origin is allowed (github.review_origins, or the dashboard)'}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
+  // One poll at a time: each writes back its own copy of the ledger, so a slow poll
+  // (a slow GitHub) overlapping the next would undo what the later one recorded.
+  let polling = false;
+  const tick = async () => {
+    if (polling) { console.log('[pr-review] previous poll still running — skipped'); return; }
+    polling = true;
+    try { await pollReviewRequests(); } finally { polling = false; console.log('[pr-review] poll done'); }
+  };
   tick();
   setInterval(tick, PR_REVIEW_POLL_MS);
-} else if (PR_REVIEW_WATCH) {
-  console.log('wt-dashboard PR-review watcher: off (set github.review_owner in the config to enable)');
 }
 if (DIGEST && DIGEST_POLL_MS > 0) {
   console.log(`wt-dashboard attention-digest: every ${Math.round(DIGEST_POLL_MS / 1000)}s, model ${DIGEST_MODEL}`);

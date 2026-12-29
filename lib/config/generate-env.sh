@@ -12,6 +12,8 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=parse-yaml.sh
 . "$SCRIPT_DIR/parse-yaml.sh"
+# shellcheck source=parse-review-origins.sh
+. "$SCRIPT_DIR/parse-review-origins.sh"
 
 WT_CONFIG_DIR="${WT_CONFIG_DIR:-$HOME/.config/wt}"
 CONFIG_FILE="${1:-${WT_CONFIG_FILE:-$WT_CONFIG_DIR/config.yaml}}"
@@ -39,6 +41,7 @@ SECRETS_SRC=""
 SESSIONS_DIR="$HOME/.wt-sessions"
 HOOKS_DIR="$HOME/.config/wt/hooks"
 STACKS=""
+REVIEW_ORIGINS=""
 DOTNET_VERSION=""
 DAPR_VERSION=""
 PLAYWRIGHT_BROWSERS=""
@@ -54,7 +57,8 @@ if [ -f "$CONFIG_FILE" ]; then
       repos.*)                REPOS["${key#repos.}"]="$val" ;;
       clone_paths.*)          CLONE_PATHS["${key#clone_paths.}"]="$(expand_home "$val")" ;;
       default_base_branch)    DEFAULT_BASE_BRANCH="$val" ;;
-      github.review_owner)    REVIEW_OWNER="$val" ;;
+      github.review_owner)    REVIEW_OWNER="$val"
+                              case "$val" in */*) echo "generate-env: github.review_owner '$val' is ignored: it is one owner, not owner/repo (use github.review_origins for a repository)" >&2 ;; esac ;;
       agents.review_model)    REVIEW_MODEL="$val" ;;
       github.review_model)    WATCHER_MODEL="$val" ;;
       github.review_codex_model) WATCHER_CODEX_MODEL="$val" ;;
@@ -81,6 +85,17 @@ if [ -f "$CONFIG_FILE" ]; then
       ports.[0-9]*)           FORWARD_PORTS="${FORWARD_PORTS:+$FORWARD_PORTS }$val" ;;
     esac
   done < <(wt_yaml_flatten "$CONFIG_FILE")
+  # github.review_origins is read by its own strict parser, not by the flattener above (see
+  # parse-review-origins.sh for why): one grammar, and anything it does not recognise is an
+  # error, because a deny that is silently dropped is the one mistake an allow-list cannot afford.
+  _scan="$(wt_review_origins_scan "$CONFIG_FILE")"
+  while IFS=$'\t' read -r _kind _a _b; do
+    case "$_kind" in
+      O) REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_a}=${_b}" ;;
+      W) echo "generate-env: ${_a}" >&2 ;;
+      E) echo "generate-env: ${_a}" >&2; exit 1 ;;
+    esac
+  done <<< "$_scan"
 fi
 
 # NOTE on the model keys: there are deliberately THREE, with three different
@@ -161,10 +176,14 @@ DASH_ENV="$WT_CONFIG_DIR/dashboard.env"
   env_line WT_AGENT_DEFAULT "$AGENT_DEFAULT"
   env_line WT_DEFAULT_MODEL "$DEFAULT_MODEL"
   echo "# PR-review watcher (auto-starts a review session for PRs assigned to you)."
-  echo "# Runs only when PR_REVIEW_OWNER is non-empty AND PR_REVIEW_WATCH is not 0."
+  echo "# Follows the origins in PR_REVIEW_ORIGINS (owner[/repo]=allow|deny, comma-separated; the"
+  echo "# most specific entry wins, an origin not listed is skipped) plus PR_REVIEW_OWNER as one allow"
+  echo "# entry, plus whatever was toggled in the dashboard (~/.wt-meta/review-origins.json, which a"
+  echo "# provision leaves alone). With no entry at all it does nothing; PR_REVIEW_WATCH=0 switches it off."
   echo "# PR_REVIEW_DRYRUN=1 logs what it would do without creating sessions."
   env_line PR_REVIEW_WATCH  "1"
   env_line PR_REVIEW_OWNER  "$REVIEW_OWNER"
+  env_line PR_REVIEW_ORIGINS "$REVIEW_ORIGINS"
   env_line PR_REVIEW_MODEL  "$WATCHER_MODEL"
   env_line PR_REVIEW_CODEX_MODEL "$WATCHER_CODEX_MODEL"
   env_line DEPLOY_RE        "$DEPLOY_URL_REGEX"
