@@ -62,12 +62,18 @@ test('records the error type of StopFailure', t => {
 
 test('keeps a line under 4096 bytes and whole', t => {
   const { home, file } = sandbox(t);
-  quiet(hook(home, JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', cwd: 'x' + '€😀'.repeat(3000), transcript_path: '"\\'.repeat(3000) })));
-  const raw = fs.readFileSync(file);
-  assert.ok(raw.length < 4096, `${raw.length} bytes`);
-  const [l] = lines(file);
-  assert.equal(l.session_id, 's1');
-  assert.ok(l.cwd.isWellFormed(), 'no split surrogate pair');
+  // several offsets, so that some halving lands inside a surrogate pair
+  const prefixes = ['', 'x', 'xx', 'xxx', 'xxxx', 'xxxxx'];
+  for (const prefix of prefixes) {
+    quiet(hook(home, JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', cwd: prefix + '€😀'.repeat(3000), transcript_path: '"\\'.repeat(3000) })));
+  }
+  for (const raw of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) assert.ok(Buffer.byteLength(raw) + 1 < 4096, `${Buffer.byteLength(raw)} bytes`);
+  const all = lines(file);
+  assert.equal(all.length, prefixes.length);
+  for (const l of all) {
+    assert.equal(l.session_id, 's1');
+    assert.ok(l.cwd.isWellFormed(), 'no split surrogate pair');
+  }
 });
 
 test('silent and creates nothing when it cannot write', t => {
