@@ -73,8 +73,10 @@ wt-pr-draft [<repo> <name>] [--title <t>] [--body-file <f>]
   request reports itself instead of failing the command. The PR is read back
   afterwards: a request GitHub accepted but did not register (the Copilot review
   is not available for every repository) is reported as such, so nobody waits for
-  it. The reviewer handle is github.copilot_reviewer in your config — GitHub's to
-  change, not ours to bake in.
+  it. When the read-back itself fails, the command says it could not verify the
+  request and names the PR to check by hand; the exit status stays 0. The
+  reviewer handle is github.copilot_reviewer in your config — GitHub's to change,
+  not ours to bake in.
 H
 ;;
     wt-restore) cat <<'H'
