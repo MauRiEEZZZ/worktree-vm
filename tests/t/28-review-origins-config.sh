@@ -171,7 +171,35 @@ assert_eq "$(refused 'github:
     owner-b: allow
 ---
 other:
-    owner-a/x: deny')" "refused" "after a document separator, or under another top-level key"
+    owner-b: allow')" "refused" "after a document separator"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+other:
+    owner-a/x: deny')" "refused" "under another top-level key"
+for CFG in 'github:
+  review_owner: owner-a
+owner-a/private: deny' 'github:
+  review_owner: owner-a
+agents:
+  owner-a/private: deny' 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+other:
+  owner-a/x: deny' 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+owner-a: deny'; do
+  assert_eq "$(refused "$CFG")" "refused" "a misplaced deny in any section is refused: $(printf '%s' "$CFG" | tail -2 | tr '\n' ' ')"
+done
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  token:')" "refused" "an unknown github key that opens a map is refused, and the message lists what is accepted"
+OUT="$(gen 'github:
+  token:' 2>&1)"; assert_contains "$OUT" "the accepted settings are review_owner" "with a message that names the accepted settings"
 assert_eq "$(refused 'default_base_branch: allow
 github:
   review_owner: deny')" "accepted" "without review_origins in the file, a setting whose value happens to be allow or deny is not this parser's business"

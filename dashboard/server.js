@@ -719,6 +719,7 @@ async function pollReviewRequests() {
         seen[ledgerKey] = { sid: sidOf(key, name), headSha, round, at: Date.now() }; writeSeen(seen); continue;
       }
       if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, name)} for ${ledgerKey} — "${pr.title}"${since ? ` (round ${round}, since ${since.slice(0, 8)})` : ''}`); continue; }
+      // (createSession asks again itself, right before it spawns; this earlier check only saves its lookups)
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.

@@ -94,9 +94,15 @@ wt_review_origins_scan() {
       # other line is refused, because a deny that lands anywhere else is dropped and the
       # repository it excluded is followed. (A file without it is none of this parser business,
       # except for a key that is plainly a misspelling of it.)
+      # The general rule, in any section and whether or not review_origins is in the file: a line
+      # shaped like an origin entry (an owner/repo key with allow or deny) that is not an entry
+      # inside the block, and a top-level `name: deny`, is a misplaced deny. (docs/a.md: yes and
+      # default_base_branch: allow are not shaped like that.)
+      if (ci > 0 && unq(key) ~ /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+$/ && tolower(unq(val)) ~ /^(allow|deny)$/) { bad("unsupported line [" raw "]: an origin entry outside github: review_origins"); next }
+      if (ci > 0 && ind == 0 && tolower(unq(val)) == "deny") { bad("unsupported line [" raw "]: a deny as a top-level setting; origins belong under github: review_origins"); next }
       # (always, strict mode or not: a setting that is not known and is shaped like an origin or a deny)
       if (top == "github" && ci > 0 && ind >= 4 && !(inb == 1 && ind == 4) && tolower(unq(val)) ~ /^(allow|deny)$/) { bad("unsupported line [" raw "]: an allow or deny outside review_origins entries"); next }
-      if (top == "github" && ci > 0 && ind == 2 && !known(key) && (nearmiss(key) || val == "" || unq(key) ~ /\// || tolower(unq(key)) ~ /^(allow|deny)$/ || tolower(unq(val)) ~ /^(allow|deny)$/)) { bad("unsupported key [" trim(key) "]: review_origins must be written exactly so"); next }
+      if (top == "github" && ci > 0 && ind == 2 && !known(key) && (nearmiss(key) || val == "" || unq(key) ~ /\// || tolower(unq(key)) ~ /^(allow|deny)$/ || tolower(unq(val)) ~ /^(allow|deny)$/)) { bad("unsupported key [" trim(key) "] under github: the accepted settings are review_owner, review_origins, review_model, review_codex_model and copilot_reviewer (a key that opens a map, or that looks like an origin, a deny or a misspelling of review_origins, is refused so that a deny is never dropped silently)"); next }
       if (ro) {
         if (top == "github" && ind >= 2 && !(inb == 1 && ind == 4) && !(ind == 2 && !listitem && ci > 0 && known(key))) {
           bad("unsupported line [" raw "]: under github only the known settings (review_owner, review_origins, review_model, review_codex_model, copilot_reviewer) and the entries under review_origins are accepted when review_origins is used"); next
