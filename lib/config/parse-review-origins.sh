@@ -38,7 +38,7 @@ wt_review_origins_scan() {
     function isro_in(v) { v = tolower(v); gsub(/-/, "_", v); return v ~ /review_origin/ }    # an inline value that carries the key
     function norm(k) { k = unq(k); sub(/^- +/, "", k); k = tolower(unq(k)); gsub(/[-_ ]/, "", k); return k }
     function known(k) { k = unq(k); return k == "review_owner" || k == "review_origins" || k == "review_model" || k == "review_codex_model" || k == "copilot_reviewer" }
-    function nearmiss(k,  n) { n = norm(k); return !known(k) && (n ~ /origin/ || n ~ /orgin/ || n ~ /^review/) }
+    function nearmiss(k,  n) { n = norm(k); return !known(k) && (n ~ /origin/ || n ~ /orgin/ || n ~ /^reviewor/) }
     function bad(msg) { print "E\t" msg }
     function parse(raw,    line) {            # sets ind, ws, body, key, val, listitem; 0 for a blank/comment line
       line = raw; sub(/\r$/, "", line); line = strip(line)
@@ -98,7 +98,8 @@ wt_review_origins_scan() {
       # shaped like an origin entry (an owner/repo key with allow or deny) that is not an entry
       # inside the block, and a top-level `name: deny`, is a misplaced deny. (docs/a.md: yes and
       # default_base_branch: allow are not shaped like that.)
-      if (ci > 0 && unq(key) ~ /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+$/ && tolower(unq(val)) ~ /^(allow|deny)$/) { bad("unsupported line [" raw "]: an origin entry outside github: review_origins"); next }
+      k0 = unq(key); sub(/^- +/, "", k0); k0 = unq(k0)          # a list item carries its dash with the key
+      if (ci > 0 && k0 ~ /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+$/ && tolower(unq(val)) ~ /^(allow|deny)$/) { bad("unsupported line [" raw "]: an origin entry outside github: review_origins"); next }
       if (ci > 0 && ind == 0 && tolower(unq(val)) == "deny") { bad("unsupported line [" raw "]: a deny as a top-level setting; origins belong under github: review_origins"); next }
       if (top == "github" && ci > 0 && ind >= 2 && !(inb == 1 && ind == 4) && unq(key) ~ /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+$/) { bad("unsupported line [" raw "]: an owner/repo as a setting name under github, at any indentation; origins belong in review_origins"); next }
       # (always, strict mode or not: a setting that is not known and is shaped like an origin or a deny)

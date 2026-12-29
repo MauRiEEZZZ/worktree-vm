@@ -38,7 +38,8 @@ github:
   review_owner: ""
   # Several origins, each owner or owner/repo, each allow or deny. The most specific
   # entry wins; an origin that is not listed is skipped (an allow-list). The
-  # dashboard shows the origins that asked for a review and are not listed, and
+  # dashboard shows (once at least one origin is allowed, since until then the watcher asks
+  # GitHub nothing) the origins that asked for a review and are not listed, and
   # toggles them with a click; a click is kept under ~/.wt-meta and survives a
   # provision. Example (leave commented out to keep the watcher idle):
   # review_origins:

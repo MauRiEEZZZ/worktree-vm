@@ -57,7 +57,8 @@ wt-new() {
   if [ -n "$existing" ]; then
     # check out an existing branch (e.g. a PR branch) instead of a new feat/<name>
     branch="$existing"
-    git -C "$repo" fetch --quiet origin "$existing" 2>/dev/null || true
+    case "$existing" in -*) echo "wt-new: refusing a branch name that starts with '-': $existing"; return 1;; esac
+    git -C "$repo" fetch --quiet origin -- "$existing" 2>/dev/null || true
     if git -C "$repo" show-ref --verify --quiet "refs/heads/$existing"; then
       git -C "$repo" worktree add "$dir" "$existing" || return 1
     else

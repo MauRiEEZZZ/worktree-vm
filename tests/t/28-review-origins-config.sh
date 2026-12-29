@@ -326,6 +326,21 @@ for A in mawk busybox; do
   PATH="$OLDPATH"
 done
 
+assert_eq "$(refused 'stacks:
+  - a/x: deny
+github:
+  review_owner: owner-a')" "refused" "a deny written as a list item outside github is refused too"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_timeout: 5')" "accepted" "a setting a later version adds (review_*) is left alone while review_origins is absent"
+OUT="$(gen 'github:
+  review_owner: owner-a/private' 2>&1)"
+assert_contains "$OUT" "review_owner 'owner-a/private' is ignored" "a repository as review_owner is reported where people see it"
+# a refused config is not swallowed by the shell loader: the old env files stay, and it says why
+printf 'github:\n  review_owner: owner-a\n  owner-a/x: deny\n' > "$T_HOME/.config/wt/config.yaml"
+touch -d '1 minute ago' "$T_HOME/.config/wt/env.sh" 2>/dev/null || :
+LOADER_ERR="$(WT_ROOT_DIR="$T_REPO" WT_CONFIG_DIR="$T_HOME/.config/wt" bash -c '. "$WT_ROOT_DIR/lib/wt/config.sh"' 2>&1 >/dev/null)"
+assert_contains "$LOADER_ERR" "generate-env:" "lib/wt/config.sh shows the generator's refusal instead of swallowing it"
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
 FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"

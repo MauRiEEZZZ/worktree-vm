@@ -94,3 +94,9 @@ test('a doubled = makes the state unreadable, which is a deny, not an unreadable
   assert.equal(matchOrigin(r, 'owner-a/private').allowed, false);
   assert.equal(matchOrigin(r, 'owner-a/other').allowed, true);
 });
+
+test('review_owner is one owner: an owner/repo there is reported and ignored, so it cannot override a deny', () => {
+  const { rules, problems } = parseRules('owner-a=deny', 'owner-a/private');
+  assert.equal(matchOrigin(rules, 'owner-a/private').allowed, false);
+  assert.equal(problems.length, 1);
+});

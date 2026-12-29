@@ -346,7 +346,10 @@ async function loadDigest(){ try{ const r=await fetch('/api/digest'); renderDige
 let originsOpen = false, ORIGINS = null, originsLoadErr = '', originsWriteErr = '', originsTyped = '';
 function escAttr(s){ return esc(s).replace(/"/g,'&quot;'); }
 let originsGen = 0;   // bumped by every write: a refresh that started before one must not paint over it
+let originsBusy = false;   // one write at a time: two in flight could land, or be painted, in the wrong order
 async function originsCall(origin, state, fromField){
+  if(originsBusy) return;
+  originsBusy = true; renderOrigins();
   originsGen++; originsWriteErr = '';
   try{
     const r = await fetch('/api/review-origins', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({origin, state})});
@@ -355,6 +358,7 @@ async function originsCall(origin, state, fromField){
     else{ ORIGINS = j; originsLoadErr = ''; originsTyped = ''; const f = fromField && $('#originAdd'); if(f) f.value = ''; }
   }catch{ originsWriteErr = 'could not reach the dashboard'; }
   originsGen++;   // and again when it is done: a refresh sent in between carries the state from before it
+  originsBusy = false;
   renderOrigins();
 }
 function renderOrigins(){
@@ -375,18 +379,18 @@ function renderOrigins(){
       const ruleRows = rules.map(r => `<div class="rrow"><span class="repo">${esc(r.origin)}</span>`
         + `<span class="pill ${r.state==='allow'?'checks-passing':'checks-failing'}">${esc(r.state)}</span>`
         + `<span class="pill" title="${r.source==='toggle'?'set in the dashboard':'from the config'}">${esc(r.source)}</span>`
-        + `<button data-ostate="${r.state==='allow'?'deny':'allow'}" data-origin="${escAttr(r.origin)}">${r.state==='allow'?'deny':'allow'}</button>`
-        + (r.source==='toggle' ? `<button data-ostate="unset" data-origin="${escAttr(r.origin)}" title="drop the dashboard's choice; the config's entry, if any, applies again">reset</button>` : '')
+        + `<button ${originsBusy?'disabled':''} data-ostate="${r.state==='allow'?'deny':'allow'}" data-origin="${escAttr(r.origin)}">${r.state==='allow'?'deny':'allow'}</button>`
+        + (r.source==='toggle' ? `<button ${originsBusy?'disabled':''} data-ostate="unset" data-origin="${escAttr(r.origin)}" title="drop the dashboard's choice; the config's entry, if any, applies again">reset</button>` : '')
         + `</div>`).join('');
       const unRows = un.map(u => { const owner = u.origin.split('/')[0];
         return `<div class="rrow"><span class="repo">${esc(u.origin)}</span><span class="muted" style="font-size:12px" title="${escAttr(u.title)}">#${esc(String(u.lastPr))} ${esc(u.title)}</span>`
           + (u.registered === false ? `<span class="pill" title="the repository is not in the wt registry (the repos: key of the config), so allowing it starts nothing">not in the registry</span>` : '')
-          + `<button data-ostate="allow" data-origin="${escAttr(owner)}">allow ${esc(owner)}</button>`
-          + `<button data-ostate="allow" data-origin="${escAttr(u.origin)}">allow ${esc(u.origin)}</button></div>`; }).join('');
-      body = (ruleRows || `<div class="rrow muted">No origin is allowed yet: nothing is followed.</div>`)
+          + `<button ${originsBusy?'disabled':''} data-ostate="allow" data-origin="${escAttr(owner)}">allow ${esc(owner)}</button>`
+          + `<button ${originsBusy?'disabled':''} data-ostate="allow" data-origin="${escAttr(u.origin)}">allow ${esc(u.origin)}</button></div>`; }).join('');
+      body = (ruleRows || `<div class="rrow muted">No origin is allowed yet: nothing is followed, and the watcher asks GitHub nothing, so origins that ask for a review are listed here only after the first one is allowed. Type one below.</div>`)
         + (unRows ? `<div class="rrow head"><b>Asked for a review, not on the list</b></div>${unRows}` : '')
         + `<div class="rrow"><input id="originAdd" placeholder="owner or owner/repo" size="28" autocomplete="off">`
-        + `<button data-oadd="allow">allow</button><button data-oadd="deny">deny</button>`
+        + `<button ${originsBusy?'disabled':''} data-oadd="allow">allow</button><button ${originsBusy?'disabled':''} data-oadd="deny">deny</button>`
         + `<span class="err">${esc(originsWriteErr)}</span></div>`;
     }
   }

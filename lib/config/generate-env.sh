@@ -57,7 +57,8 @@ if [ -f "$CONFIG_FILE" ]; then
       repos.*)                REPOS["${key#repos.}"]="$val" ;;
       clone_paths.*)          CLONE_PATHS["${key#clone_paths.}"]="$(expand_home "$val")" ;;
       default_base_branch)    DEFAULT_BASE_BRANCH="$val" ;;
-      github.review_owner)    REVIEW_OWNER="$val" ;;
+      github.review_owner)    REVIEW_OWNER="$val"
+                              case "$val" in */*) echo "generate-env: github.review_owner '$val' is ignored: it is one owner, not owner/repo (use github.review_origins for a repository)" >&2 ;; esac ;;
       agents.review_model)    REVIEW_MODEL="$val" ;;
       github.review_model)    WATCHER_MODEL="$val" ;;
       github.review_codex_model) WATCHER_CODEX_MODEL="$val" ;;

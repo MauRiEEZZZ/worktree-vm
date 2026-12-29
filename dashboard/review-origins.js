@@ -43,7 +43,8 @@ function parseRules(envValue, reviewOwner) {
   }
   if (reviewOwner) {
     const o = validOrigin(reviewOwner);
-    if (!o) problems.push(`ignored review owner ${JSON.stringify(reviewOwner)}`);
+    // review_owner is one org or user; an owner/repo there would override a deny on its owner
+    if (!o || o.includes('/')) problems.push(`ignored review owner ${JSON.stringify(reviewOwner)}: it is one owner, not owner/repo (use review_origins for a repository)`);
     else if (!rules.has(o)) rules.set(o, 'allow');
   }
   return { rules, problems };
