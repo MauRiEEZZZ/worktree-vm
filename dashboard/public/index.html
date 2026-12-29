@@ -345,8 +345,9 @@ async function loadDigest(){ try{ const r=await fetch('/api/digest'); renderDige
 // page's timer, which reloads the list, does not wipe a refusal before it is read.
 let originsOpen = false, ORIGINS = null, originsLoadErr = '', originsWriteErr = '', originsTyped = '';
 function escAttr(s){ return esc(s).replace(/"/g,'&quot;'); }
+let originsGen = 0;   // bumped by every write: a refresh that started before one must not paint over it
 async function originsCall(origin, state, fromField){
-  originsWriteErr = '';
+  originsGen++; originsWriteErr = '';
   try{
     const r = await fetch('/api/review-origins', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({origin, state})});
     const j = await r.json();
@@ -398,8 +399,10 @@ function renderOrigins(){
   el.querySelectorAll('[data-oadd]').forEach(b => b.onclick = () => originsCall(($('#originAdd').value||'').trim(), b.getAttribute('data-oadd'), true));
 }
 async function loadOrigins(){
+  const gen = originsGen;
   try{
     const r = await fetch('/api/review-origins'); const j = await r.json();
+    if(gen !== originsGen) return;   // a click happened while this was in flight: its answer is newer
     // an error is an error, not an empty list
     if(!r.ok || j.error){ ORIGINS = null; originsLoadErr = j.error || ('request failed ('+r.status+')'); } else { ORIGINS = j; originsLoadErr = ''; }
   }catch{ ORIGINS = null; originsLoadErr = 'could not load review origins'; }

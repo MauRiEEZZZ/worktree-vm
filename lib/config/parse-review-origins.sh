@@ -23,7 +23,8 @@ wt_review_origins_scan() {
   awk '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     function unq(s)  { s = trim(s); gsub(/^["\047]|["\047]$/, "", s); return s }
-    function isro(k) { k = tolower(unq(k)); gsub(/-/, "_", k); return k ~ /^review_origin/ }
+    function isro(k) { k = unq(k); sub(/^- +/, "", k); k = tolower(unq(k)); gsub(/-/, "_", k); return k ~ /^review_origin/ }
+    function isro_in(v) { v = tolower(v); gsub(/-/, "_", v); return v ~ /review_origin/ }    # an inline value that carries the key
     function bad(msg) { print "E\t" msg; failed = 1 }
     function parse(raw,    line) {            # sets ind, ws, body, key, val, listitem; 0 for a blank/comment line
       line = raw; sub(/\r$/, "", line); sub(/[ \t]#.*$/, "", line)
@@ -40,13 +41,15 @@ wt_review_origins_scan() {
       raw = $0; sub(/\r$/, "", raw)
       if (ind == 0 && !listitem) {
         top = trim(key); inb = 0
-        if (top == "github" && val ~ /review_origin/) bad("github: written inline with review_origins in it; write review_origins as a block under github")
+        if (top == "github" && isro_in(val)) bad("github: written inline with review_origins in it; write review_origins as a block under github")
       }
       if (ro && top == "github" && (ws ~ /\t/ || ind % 2)) { bad("github: indent with 2 spaces per level (no tabs) when review_origins is used, not [" raw "]"); next }
+      # the keys under repos and clone_paths are names a person chooses; one that looks like the setting is just a name
+      if ((top == "repos" || top == "clone_paths") && ind == 2) next
       if (ci > 0 && isro(key)) {
         if (top == "github" && ind == 2 && !listitem && trim(key) == "review_origins") {
           if (val != "" && val != "{}") { bad("github.review_origins must be a block map (one owner: allow|deny per line), not [" val "]"); next }
-          inb = (val == ""); next
+          inb = (val == "" ? 1 : 2); next              # 2: "{}" , nothing may be indented under it
         }
         bad("unsupported key [" trim(key) "]: review_origins must be written exactly so, without quotes, under github with 2 spaces"); next
       }
@@ -54,6 +57,7 @@ wt_review_origins_scan() {
       if (inb && listitem && ind <= 2) { bad("unsupported line [" raw "]: a list is not a map; write one owner[/repo]: allow|deny per line, 4 spaces under review_origins"); next }
       if (!inb) next
       if (ind <= 2) { inb = 0; next }                                  # a sibling key ends the block
+      if (inb == 2) { bad("unsupported line [" raw "]: review_origins is {} but entries are indented under it; write the block form"); next }
       if (ind == 4 && !listitem && ci > 0) {
         o = unq(key)
         if (o !~ /^[A-Za-z0-9][A-Za-z0-9_-]*(\/[A-Za-z0-9._-]+)?$/) { bad("github.review_origins." o ": not an owner or owner/repo"); next }

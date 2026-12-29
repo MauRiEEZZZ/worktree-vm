@@ -118,6 +118,19 @@ assert_eq "$(refused 'github:
   review_origins:
     https://github.com/owner-a/x: deny')" "refused" "a URL as an origin is refused (its key would be read as origin https)"
 assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins: {}
+    owner-a/x: deny')" "refused" "entries indented under {} are refused, not skipped"
+assert_eq "$(refused 'github: {review_owner: owner-a, review-origins: {owner-a/x: deny}}')" "refused" "an inline github with the hyphenated spelling is refused too"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  - review_origins:
+      owner-a/x: deny')" "refused" "as is a list item that carries the key"
+assert_eq "$(refused 'repos:
+  review-origin-service: example-org/ros
+github:
+  review_owner: owner-a')" "accepted" "a repository alias that looks like the setting is just a name"
+assert_eq "$(refused 'github:
   review_origins:
     owner-b: allow
 review_origins:
