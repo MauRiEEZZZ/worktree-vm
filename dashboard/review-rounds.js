@@ -70,6 +70,7 @@ function decide(p) {
   let delivered = null;       // { sha, round, req }: a start that completed in this call, the head it was started at and the request time it answered
   let noted = false;          // a round was acknowledged in this call
   let consumedAck = null;
+  let retriedStart = false;   // a start expired without its worktree: it is tried again, and that is a gap worth showing
 
   // 1. Is what was owed delivered?
   if (owed && owed.start) {
@@ -77,7 +78,7 @@ function decide(p) {
       sid = sidOfName(p, owed.start.name); events.push(`round ${owed.round} delivered: ${owed.start.name} exists`);
       delivered = { sha: owed.start.sha, round: owed.round, req: owed.start.req || new Date(owed.start.at).toISOString(), reqGuessed: !owed.start.req }; owed = null;
     }
-    else if (now - owed.start.at > GRACE_MS) { events.push(`${owed.start.name} was not created within ${Math.round(GRACE_MS / 1000)}s — starting it again`); owed.start = null; }
+    else if (now - owed.start.at > GRACE_MS) { events.push(`${owed.start.name} was not created within ${Math.round(GRACE_MS / 1000)}s — starting it again`); owed.start = null; retriedStart = true; }
     else events.push(`${owed.start.name} is being created — waiting`);
   } else if (owed && owed.to) {
     // Acknowledged means somebody SAID so about THIS note: the dashboard writes the text it showed next to the click. A note
@@ -105,9 +106,12 @@ function decide(p) {
     if (owed) {
       if (owed.to) dropNote = owed.to;
       if (owed.fresh && !sid && !entry.noted) {
-        // a first review that was never delivered: the PR counts as unseen, so it is looked at again if it comes back
-        events.push(`no longer asking for a review — the first review (round ${owed.round}) was never delivered: the PR is forgotten`);
-        return { entry: null, route: null, dropNote, consumedAck, events };
+        // A first review that was never delivered stays owed: there is no earlier review to fall back to, and nothing to roll back
+        // to either. When the PR comes back it is started (or told) like any owed round; deleting the entry instead would let the
+        // first-look path read the metadata of a session that never got its worktree as "a session already exists".
+        entry.owed = owed;
+        events.push(`no longer asking for a review — the first review (round ${owed.round}) was never delivered: it stays owed`);
+        return { entry, route: null, dropNote: null, consumedAck, events };
       }
       if (owed.since) entry.headSha = owed.since;
       if (owed.priorReq !== undefined) { if (owed.priorReq) entry.requestedAt = owed.priorReq; else delete entry.requestedAt; }   // the request it answered is open again
@@ -141,7 +145,7 @@ function decide(p) {
     const newer = !!cur.headSha && cur.headSha !== delivered.sha;
     owed = { round: delivered.round + 1, since: delivered.sha, moved: newer, fresh: false, head: cur.headSha, requestedAt: cur.requestedAt || null, priorReq: delivered.req && !delivered.reqGuessed ? delivered.req : (prev.requestedAt || null) };
     events.push(`the session was started at ${delivered.sha.slice(0, 8)} but ${newer ? `the head is ${cur.headSha.slice(0, 8)} now` : 'the review was requested again'} — round ${owed.round} is owed from there`);
-  } else if (!owed && (moved || reRequest)) {
+  } else if (!owed && !delivered && (moved || reRequest)) {
     const fresh = !sid && !prev.noted && !noted;                             // nobody the watcher reached has looked at this PR (a note delivered counts)
     const round = fresh ? 1 : (prev.round || 1) + 1;
     owed = { round, since: prev.headSha || null, moved, fresh, head: cur.headSha, requestedAt: cur.requestedAt || null, priorReq: prev.requestedAt || null };
@@ -175,8 +179,8 @@ function decide(p) {
     }
   }
   if (owed) { entry.owed = owed; entry.round = owed.round; } else delete entry.owed;
-  if (!moved && !reRequest && !prev.owed && !owed && !delivered) return { entry: prev, route: null, dropNote, consumedAck, events };   // nothing changed
-  return { entry, route, dropNote, consumedAck, events };
+  if (!moved && !reRequest && !prev.owed && !owed && !delivered) return { entry: prev, route: null, dropNote, consumedAck, retriedStart, events };   // nothing changed
+  return { entry, route, dropNote, consumedAck, retriedStart, events };
 }
 
 function sidOfName(p, name) { return p.sidOfName ? p.sidOfName(name) : name; }

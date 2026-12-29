@@ -890,7 +890,9 @@ async function pollReviewRequests() {
       }
       const d = ROUNDS.decide({ prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, ...io });
       for (const e of d.events) console.log(`[pr-review] ${ledgerKey}: ${e}`);
-      // a dry run writes nothing: no ledger entry, no note, no session
+      if (d.retriedStart) startFailed++;   // a start whose worktree never appeared: wt-new fails unseen (detached, output discarded)
+      // a dry run writes nothing for a PR seen before: no ledger entry, no note, no session (the first-look paths below still
+      // record skips, as they always did)
       if (PR_REVIEW_DRYRUN && !d.first) {
         if (d.route && d.route.kind === 'note') console.log(`[pr-review] DRYRUN would tell ${d.route.sid} about round ${d.entry.owed.round} of ${ledgerKey}`);
         else if (d.route) console.log(`[pr-review] DRYRUN would start ${sidOf(key, d.route.name)} for ${ledgerKey} (round ${d.route.round}${d.route.moved ? `, since ${String(d.route.since).slice(0, 8)}` : ', re-requested, no new commits'})`);
@@ -995,9 +997,9 @@ async function pollReviewRequests() {
     // A PR that is no longer in the search (merged, closed, the request withdrawn; GitHub also clears the request when you submit
     // your review) owes nobody anything: its round is dropped and so is its note, or the session would stay in "waiting for you"
     // until somebody clicked. What was delivered is settled first (an acknowledgement, a worktree), and the head goes back to where
-    // the unread round started, so a later request is not told that nothing is new. Not when the search was cut short or a lookup
-    // failed: absence from a partial list means nothing.
-    if (!truncated && !lookupFailed) {
+    // the unread round started, so a later request is not told that nothing is new. Not when the search was cut short: absence from a
+    // partial list means nothing (a PR whose own lookup failed is still in the list).
+    if (!truncated) {
       const present = new Set(prs.map(q => `${String((q.repository && q.repository.nameWithOwner) || '').toLowerCase()}#${q.number}`));
       for (const [k, e] of Object.entries(seen)) {
         if (!e || !e.owed || present.has(k)) continue;

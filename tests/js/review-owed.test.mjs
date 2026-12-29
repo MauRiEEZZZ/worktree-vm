@@ -353,7 +353,9 @@ test('1: a session started at B, C pushed while it was created, the PR left the 
 test('2: a first review never delivered, and an unread re-request round, are not lost when the PR leaves the search and returns', () => {
   const first = decide(base({ prev: { headSha: A, round: 1, at: 1, skipped: 'session-exists' }, owners: [] }));
   const gone1 = decide(base({ prev: routed(first.entry, first.route, 1), cur: { headSha: B, requestedAt: null }, absent: true }));
-  assert.equal(gone1.entry, null, 'the PR is forgotten: it is a first review again when it returns');
+  assert.ok(gone1.entry && gone1.entry.owed && gone1.entry.owed.fresh, 'the first review stays owed: nothing earlier to roll back to, and no "session already exists" read from metadata later');
+  const comes = decide(base({ prev: gone1.entry, now: 1_000_000 + 10 * 60 * 1000, cur: { headSha: B, requestedAt: null } }));
+  assert.equal(comes.route.kind, 'start', 'back in the search, the owed first review is started again');
   const t1 = '2030-01-01T00:00:00Z';
   const rr = decide(base({ prev: seen({ headSha: B, requestedAt: '2029-01-01T00:00:00Z' }), cur: { headSha: B, requestedAt: t1 }, owners: live }));
   const told = routed(rr.entry, rr.route, 1);
@@ -386,4 +388,20 @@ test('5: a force-push back to where the unread round started is no diff', () => 
   const back = decide(base({ prev: e, cur: { headSha: A, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, owners: live }));
   assert.equal(back.entry.owed.moved, false);
   assert.match(back.route.text, /no new commits/);
+});
+
+test('a push that is reverted while the session is created is not an extra round', () => {
+  const r = decide(base({ prev: seen() }));
+  const e = routed(r.entry, r.route, 1_000_000);                                   // started at B
+  const mid = decide(base({ prev: e, now: 1_000_000 + 5000, cur: { headSha: C, requestedAt: null } }));
+  const done = decide(base({ prev: mid.entry, now: 1_000_000 + 9000, cur: { headSha: B, requestedAt: null }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(done.entry.owed, undefined, 'back at B: nothing newer than what the session saw');
+  assert.equal(done.route, null);
+});
+
+test('a start that expired without its worktree is flagged as a gap', () => {
+  const r = decide(base({ prev: seen() }));
+  const e = routed(r.entry, r.route, 1_000_000);
+  assert.equal(decide(base({ prev: e, now: 1_000_000 + GRACE_MS + 1 })).retriedStart, true);
+  assert.ok(!decide(base({ prev: e, now: 1_000_000 + 5000 })).retriedStart);
 });
