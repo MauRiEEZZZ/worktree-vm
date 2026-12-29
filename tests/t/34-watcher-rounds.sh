@@ -2,7 +2,8 @@
 # A repeat review round (the author pushed again, or asked again without pushing). The ledger says what is OWED before
 # anybody is told; the watcher's note to a session is its own file (<sid>.round), never the session's own .handoff marker;
 # and a round is only done when it is delivered: a session for it has its worktree, or the session it was written to is
-# still there and the note was acknowledged (the file is gone). A recipient that is gone, stopped or parked routes it again.
+# still there and acknowledged that very note (the dashboard's click records its text). A note that is merely gone, or a recipient that
+# is gone, stopped or parked, routes it again.
 # Real git (a sandbox origin serving the PR head), real tmux (private socket); gh and wt-new are scripted.
 . "$(dirname "$0")/../lib.sh"
 t_sandbox_home
@@ -55,7 +56,7 @@ ttmux new-session -d -s "$SID" "sleep 600"
 echo "ready for wt-push + draft PR: my fix" > "$T_HOME/.wt-meta/$SID.handoff"
 poll
 assert_eq "$(t_wt_new_calls)" "" "a running owner: no new session"
-assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round")" "has new commits since ${A:0:8} — review round 2" "it gets the note, in its own file"
+assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round")" "has new commits since ${A:0:8} (head ${B:0:8}) — review round 2" "it gets the note, in its own file"
 assert_eq "$(cat "$T_HOME/.wt-meta/$SID.handoff")" "ready for wt-push + draft PR: my fix" "and its own hand-off marker is untouched"
 assert_eq "$(ledger owed.to)" "$SID" "the ledger says who was told, and that it is still owed"
 echo "" > "$T_HOME/.wt-meta/$SID.handoff"; rm -f "$T_HOME/.wt-meta/$SID.handoff"      # the session hands off, the user clears it
@@ -128,7 +129,7 @@ printf '{"example-org/demo-repo#42":{"skipped":"branch-checked-out","headSha":"%
 ttmux new-session -d -s demo--mine "sleep 600"
 poll
 assert_eq "$(t_wt_new_calls)" "" "the running holder of the branch gets the round: no second session beside it"
-assert_contains "$(cat "$T_HOME/.wt-meta/demo--mine.round" 2>/dev/null)" "review round 1" "its note says so"
+assert_contains "$(cat "$T_HOME/.wt-meta/demo--mine.round" 2>/dev/null)" "round 1" "its note says so (it is a first review: nobody reviewed this PR here yet)"
 ttmux kill-session -t "=demo--mine"
 git -C "$T_HOME/repos/demo" worktree remove --force "$T_HOME/wt/demo/mine"; git -C "$T_HOME/repos/demo" branch -D feat/x >/dev/null 2>&1
 

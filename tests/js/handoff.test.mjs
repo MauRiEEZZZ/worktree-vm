@@ -59,7 +59,7 @@ test('a handed-over session says so through the API, and can be cleared', async 
     assert.equal(after.find(x => x.name === 'feat-a').handoff, null, 'the session drops out of the handed-over group');
 
     // the watcher's note about a review round is its OWN file: the session's hand-off came and went, the note is still there,
-    // and it is acknowledged on its own (the watcher reads "session exists, note gone" as delivered)
+    // and it is acknowledged on its own (the click records the text it showed; the watcher counts the round delivered only for that text)
     const note = join(home, '.wt-meta', 'demo--feat-a.round');
     writeFileSync(note, 'example-org/demo-repo#42 has new commits since aaaaaaaa — review round 2.\n');
     const withNote = (await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json()).find(x => x.name === 'feat-a');

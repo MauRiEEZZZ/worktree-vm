@@ -40,7 +40,7 @@ test('new commits with a live owner: the round is owed in the ledger FIRST, then
   assert.equal(r.entry.headSha, B, 'the ledger already says the head moved');
   assert.equal(r.route.kind, 'note');
   assert.equal(r.route.sid, 'demo--review-42');
-  assert.match(r.route.text, /new commits since aaaaaaaa — review round 2/);
+  assert.match(r.route.text, /new commits since aaaaaaaa \(head bbbbbbbb\) — review round 2/);
   assert.equal(routed(r.entry, r.route, 5).owed.to, 'demo--review-42');
 });
 
@@ -248,4 +248,52 @@ test('a round that moves to another live recipient clears the old one in the SAV
   const m = decide(base({ prev: e, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, owners: [{ sid: 'demo--feat-y', state: 'live' }] }));
   assert.equal(m.dropNote, 'demo--review-42');
   assert.ok(!m.entry.owed.to, 'the saved entry no longer says it was told');
+});
+
+test('an acknowledgement of the OLD text (the card was open before the rewrite) does not clear the commits that came after it', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e1 = routed(r.entry, r.route, 1);                                      // told about A..B
+  const g = decide(base({ prev: e1, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, ackedText: () => null, owners: live }));
+  const e2 = routed(g.entry, g.route, 2);                                      // the note was rewritten for A..C
+  assert.notEqual(g.route.text, r.route.text, 'the rewritten note differs from the one the open card shows');
+  const stale = decide(base({ prev: e2, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, ackedText: () => r.route.text, owners: live }));
+  assert.ok(stale.entry.owed, 'still owed');
+});
+
+test('an acknowledgement counts even when the session was removed before the poll saw it', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const a = decide(base({ prev: e, sessionState: () => 'gone', noteExists: () => false, ackedText: () => r.route.text }));
+  assert.equal(a.entry.owed, undefined);
+  assert.equal(a.route, null, 'no duplicate review-42-r2');
+});
+
+test('rounds delivered by note are counted: a PR a dev session has gets round 2, 3, not round 1 each time', () => {
+  let e = { headSha: A, round: 1, at: 1, skipped: 'session-exists' };           // a dev session has it, the watcher never reviewed
+  const heads = [B, C, 'd'.repeat(40)];
+  const rounds = [];
+  let prevHead = A;
+  for (const h of heads) {
+    const r = decide(base({ prev: e, cur: { headSha: h, requestedAt: null }, owners: [{ sid: 'demo--mine', state: 'live' }] }));
+    rounds.push(r.entry.owed.round);
+    const told = routed(r.entry, r.route, 1);
+    e = decide(base({ prev: told, cur: { headSha: h, requestedAt: null }, sessionState: () => 'live', noteExists: () => false, ackedText: () => r.route.text })).entry;
+    prevHead = h;
+  }
+  assert.deepEqual(rounds, [1, 2, 3]);
+});
+
+test('a re-request that arrives while the session is being created is a round of its own once the worktree appears', () => {
+  const r = decide(base({ prev: seen({ requestedAt: '2029-01-01T00:00:00Z' }), owners: [] }));
+  const e = routed(r.entry, r.route, 1_000_000);                                 // started at B, answering the request of 2029
+  const mid = decide(base({ prev: e, now: 1_000_000 + 5000, cur: { headSha: B, requestedAt: '2030-01-01T00:00:00Z' } }));
+  assert.equal(mid.entry.requestedAt, '2030-01-01T00:00:00Z', 'an in-between poll moves the entry forward');
+  const done = decide(base({ prev: mid.entry, now: 1_000_000 + 9000, cur: { headSha: B, requestedAt: '2030-01-01T00:00:00Z' }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.ok(done.entry.owed, 'the request the session did not answer is still owed');
+  assert.equal(done.entry.owed.moved, false);
+});
+
+test('a leftover branch of the name counts as taken: the next free name is used', () => {
+  const r = decide(base({ prev: seen(), nameTaken: n => n === 'review-42-r2' }));
+  assert.equal(r.route.name, 'review-42-r3');
 });

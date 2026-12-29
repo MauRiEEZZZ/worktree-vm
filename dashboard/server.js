@@ -8,7 +8,7 @@
 const http = require('http');
 const ORIGINS = require('./review-origins');
 const ROUNDS = require('./review-rounds');
-const { execFile, spawn } = require('child_process');
+const { execFile, spawn, spawnSync } = require('child_process');
 const { readState } = require('./session-state');
 const fs = require('fs');
 const path = require('path');
@@ -169,8 +169,8 @@ function readHandoff(sid) {
   try { return fs.readFileSync(path.join(WT_META, sid + '.handoff'), 'utf8').split('\n')[0].trim() || null; }
   catch { return null; }
 }
-// The watcher's note about a review round (<sid>.round): shown on the card, acknowledged with a click (the file is removed:
-// the watcher reads "the session exists and its note is gone" as delivered).
+// The watcher's note about a review round (<sid>.round): shown on the card, acknowledged with a click (which records the text it
+// showed in <sid>.round-ack and removes the note; the watcher counts the round delivered only when that text is the note it wrote).
 function readRound(sid) {
   try { return fs.readFileSync(path.join(WT_META, sid + '.round'), 'utf8').split('\n')[0].trim() || null; }
   catch { return null; }
@@ -867,6 +867,8 @@ async function pollReviewRequests() {
         prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, sessionState,
         noteExists: sid => fs.existsSync(roundNoteFile(sid)), ackedText: readRoundAck,
         worktreeExists: n => fs.existsSync(path.join(WT_TREES, key, n)),
+        // a leftover local feat/<name> branch (wt-new made it and then failed) holds the name too: wt-new would reuse it as it is
+        nameTaken: n => fs.existsSync(path.join(WT_TREES, key, n)) || spawnSync('git', ['-C', clonePathFor(key), 'rev-parse', '--verify', '--quiet', `refs/heads/feat/${n}`]).status === 0,
         sidOfName: n => sidOf(key, n),
       });
       for (const e of d.events) console.log(`[pr-review] ${ledgerKey}: ${e}`);
@@ -885,8 +887,7 @@ async function pollReviewRequests() {
           seen[ledgerKey] = d.entry;
           if (!writeSeen(seen)) { console.error(`[pr-review] ${ledgerKey}: could not write the ledger — nothing done`); continue; }
         }
-        // only now, with the ledger saved: a note that is removed first and then not rerouted (a denied origin, a failed write,
-        // a crash) would read as "acknowledged" on the next poll
+        // only now, with the ledger saved (and the saved entry no longer says the old recipient was told)
         if (d.dropNote) try { fs.unlinkSync(roundNoteFile(d.dropNote)); } catch {}
         const route = d.route;
         if (!route) continue;
@@ -894,17 +895,15 @@ async function pollReviewRequests() {
         if (route.kind === 'note') {
           try { fs.mkdirSync(WT_META, { recursive: true }); fs.writeFileSync(roundNoteFile(route.sid), route.text + '\n'); fs.rmSync(path.join(WT_META, route.sid + '.round-ack'), { force: true }); }
           catch (e) { console.error(`[pr-review] ${ledgerKey}: could not write the note for ${route.sid} (${(e && e.code) || e}) — it stays owed`); continue; }
-          seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now()); writeSeen(seen);
-          console.log(`[pr-review] ${ledgerKey}: round ${d.entry.owed.round} — ${route.sid} is told (its note waits to be acknowledged)`);
+          seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now());
+          console.log(writeSeen(seen)
+            ? `[pr-review] ${ledgerKey}: round ${d.entry.owed.round} — ${route.sid} is told (its note waits to be acknowledged)`
+            : `[pr-review] ${ledgerKey}: the note for ${route.sid} is written but the ledger could not say so — it is written again next poll`);
           continue;
         }
         // start: a new session from the PR's own head, as GitHub serves it, checked against the head gh reported
-        if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, route.name)} for ${ledgerKey} (round ${route.round}${route.moved ? `, since ${String(route.since).slice(0, 8)}` : ', re-requested, no new commits'})`); continue; }
         const fromRef = await fetchPrHead(key, pr.number, headSha);
         if (!fromRef) { startFailed++; console.error(`[pr-review] ${ledgerKey}: could not fetch the head of the PR (${headSha.slice(0, 8)}) — round stays owed`); continue; }
-        // wt-new reuses a leftover local feat/<name> branch as it is, whatever --from says
-        const lb = await run('git', ['-C', clonePathFor(key), 'rev-parse', '--verify', '--quiet', `refs/heads/feat/${route.name}`]);
-        if (!lb.err && lb.out.trim() !== fromRef) { startFailed++; console.error(`[pr-review] ${ledgerKey}: a local branch feat/${route.name} exists at ${lb.out.trim().slice(0, 8)}, not at the PR head ${fromRef.slice(0, 8)} — remove it; round stays owed`); continue; }
         // The start is recorded BEFORE it is spawned: a crash or a failed ledger write after the spawn would otherwise leave the
         // ledger without it, and the next poll would start another beside the one that is already being created.
         seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now());
