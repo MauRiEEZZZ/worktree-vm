@@ -7,6 +7,7 @@
 'use strict';
 const http = require('http');
 const { execFile, spawn } = require('child_process');
+const { readState } = require('./session-state');
 const fs = require('fs');
 const path = require('path');
 
@@ -165,23 +166,32 @@ function idleSince(sid, isIdle) {
   try { fs.unlinkSync(f); } catch {}
   return null;
 }
-// Classify a session from its captured tmux pane. Returns { working, recap }.
-// ONLY the hard evidence survives here: a spinner or a queued/running command
+// What the captured tmux pane says. A session's state comes from its event log
+// (session-state.js) where there is one; the pane is then read for recap only.
+// Without a log (another agent, an older Claude Code, a session not relaunched
+// since the hooks) paneWorking decides.
+// ONLY the hard evidence survives there: a spinner or a queued/running command
 // on the ❯ prompt means "working"; everything else running is simply "not
 // working" (waiting). Earlier versions also guessed "needs you" / "done" by
 // phrase-matching one line of pane text — that was rarely the truth and was
 // removed deliberately; the LLM attention digest (which actually READS the
-// pane) is the replacement for that guess. recap stays: the last meaningful
-// line, shown on the card and fed to the digest.
-function paneState(pane) {
+// pane) is the replacement for that guess. recap: the last meaningful line,
+// shown on the card and fed to the digest.
+function paneLines(pane) {
   const lines = (pane || '').split('\n').map(l => l.replace(/\s+$/, ''));
-  const nonEmpty = lines.filter(l => l.trim());
-  // spinner / active markers anywhere near the end
-  const tail = nonEmpty.slice(-8).join('\n');
-  const working = /(✻|✳|✶|Crunched for|esc to interrupt|\btokens\b.*\besc\b)/i.test(tail);
   // the input line is the one starting with ❯ ; text after it = a queued/running command
   const promptLine = [...lines].reverse().find(l => /^\s*❯/.test(l)) || '';
-  const promptHasCmd = promptLine.replace(/^\s*❯\s?/, '').trim().length > 0;
+  return { lines, nonEmpty: lines.filter(l => l.trim()), promptLine };
+}
+function paneWorking(pane) {
+  const { nonEmpty, promptLine } = paneLines(pane);
+  // spinner / active markers anywhere near the end
+  const tail = nonEmpty.slice(-8).join('\n');
+  return /(✻|✳|✶|Crunched for|esc to interrupt|\btokens\b.*\besc\b)/i.test(tail)
+    || promptLine.replace(/^\s*❯\s?/, '').trim().length > 0;
+}
+function paneRecap(pane) {
+  const { lines, nonEmpty, promptLine } = paneLines(pane);
   // recap = the ※ recap: line, else the last assistant line above the prompt
   let recap = '';
   const recapLine = [...nonEmpty].reverse().find(l => /※\s*recap:/i.test(l));
@@ -191,8 +201,26 @@ function paneState(pane) {
     const above = (pIdx > 0 ? lines.slice(0, pIdx) : lines).filter(l => l.trim() && !/[─━]{6,}/.test(l) && !/^[─│┌┐└┘╭╮╰╯\s]*$/.test(l) && !/auto mode on|to save|to cycle|show tasks|\/rc\b/.test(l) && !/^\s*[✻✳✶]|Crunched for|esc to interrupt/.test(l));
     recap = (above[above.length - 1] || '').replace(/^[※•\s]+/, '').trim();
   }
-  recap = recap.slice(0, 200);
-  return { working: working || promptHasCmd, recap };
+  return recap.slice(0, 200);
+}
+// working / state / waitingSince of one session, from its events or its pane.
+// A session without a tmux session is stopped, whatever its log last said.
+function sessionState(sid, running, pane) {
+  const ev = readState(path.join(WT_META, sid + '.events.jsonl'), { agent: readAgent(sid) });
+  const events = ev.source === 'events';
+  const out = { working: false, state: 'stopped', stateReason: null, stateSource: ev.source,
+    lastEventTs: events ? ev.lastEventTs : null, waitingSince: null };
+  if (!running) return out;
+  if (events) {
+    out.working = ev.state === 'working' || ev.state === 'starting';
+    Object.assign(out, { state: ev.state, stateReason: ev.stateReason, waitingSince: ev.waitingSince });
+    idleSince(sid, false);   // no stale stamp if this session later falls back to the screen
+  } else {
+    out.working = paneWorking(pane);
+    out.state = out.working ? 'working' : 'waiting';
+    out.waitingSince = idleSince(sid, !out.working);
+  }
+  return out;
 }
 function sidOf(key, name) { return `${key}--${name}`; }
 function splitSid(sid) { const i = sid.indexOf('--'); return i < 0 ? null : { key: sid.slice(0, i), name: sid.slice(i + 2) }; }
@@ -342,13 +370,10 @@ async function buildSessions() {
       (s.dir && repoFull) ? prFor(repoFull, branch) : Promise.resolve(null),
     ]);
     const deploy = (pr && repoFull) ? await deployUrl(repoFull, pr.number) : null;
-    // working/recap only meaningful for a running session. The field is a plain
-    // boolean and deliberately RENAMED (no `attention` alias): the old tri-state
-    // guess is gone, only the factual signal remains, and the dashboard UI is
-    // this API's only consumer (it ships together with the server), so an alias
-    // would just be the half-renamed field to avoid.
-    const att = running ? paneState(pane) : { working: false, recap: '' };
-    const waitingSince = running ? idleSince(s.sid, !att.working) : null;
+    // working is a plain boolean, deliberately RENAMED from the old tri-state
+    // `attention` (no alias): the dashboard UI is this API's only consumer and
+    // ships together with the server.
+    const st = sessionState(s.sid, running, pane);
     const parked = readParked(s.sid);
     return {
       id: s.sid, repo: s.key, repoFull, name: s.name, branch, status,
@@ -361,8 +386,9 @@ async function buildSessions() {
       // Handed over beats every derived state: the session has said, in words, that
       // it is blocked on a person. Parking still wins — that is an explicit "not now".
       handoff: parked ? null : readHandoff(s.sid),
-      working: att.working, recap: att.recap,
-      waitingMs: (waitingSince && !att.working) ? (Date.now() - waitingSince) : null,
+      working: st.working, recap: running ? paneRecap(pane) : '',
+      state: st.state, stateReason: st.stateReason, stateSource: st.stateSource, lastEventTs: st.lastEventTs,
+      waitingMs: (st.waitingSince && !st.working) ? (Date.now() - st.waitingSince) : null,
       attached: !!(tmux[s.sid] && tmux[s.sid].attached),
       created: tmux[s.sid] ? tmux[s.sid].created : (meta.createdAt || null),
       task: meta.task || null,
