@@ -22,7 +22,18 @@
 wt_review_origins_scan() {
   awk '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-    function unq(s)  { s = trim(s); gsub(/^["\047]|["\047]$/, "", s); return s }
+    function unq(s)  { s = trim(s); if (length(s) >= 2 && ((s ~ /^".*"$/) || (s ~ /^\047.*\047$/))) s = substr(s, 2, length(s) - 2); return s }   # a matching pair only
+    function strip(line,   i, c, q, out) {       # drop a trailing comment, but not a # inside quotes
+      q = ""; out = ""
+      for (i = 1; i <= length(line); i++) {
+        c = substr(line, i, 1)
+        if (q != "") { out = out c; if (c == q) q = ""; continue }
+        if (c == "\"" || c == "\047") { q = c; out = out c; continue }
+        if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) break
+        out = out c
+      }
+      return out
+    }
     function isro(k) { k = unq(k); sub(/^- +/, "", k); k = tolower(unq(k)); gsub(/-/, "_", k); return k ~ /^review_origin/ }
     function isro_in(v) { v = tolower(v); gsub(/-/, "_", v); return v ~ /review_origin/ }    # an inline value that carries the key
     function norm(k) { k = unq(k); sub(/^- +/, "", k); k = tolower(unq(k)); gsub(/[-_ ]/, "", k); return k }
@@ -30,7 +41,7 @@ wt_review_origins_scan() {
     function nearmiss(k,  n) { n = norm(k); return !known(k) && (n ~ /origin/ || n ~ /orgin/ || n ~ /^review/) }
     function bad(msg) { print "E\t" msg; failed = 1 }
     function parse(raw,    line) {            # sets ind, ws, body, key, val, listitem; 0 for a blank/comment line
-      line = raw; sub(/\r$/, "", line); sub(/[ \t]#.*$/, "", line)
+      line = raw; sub(/\r$/, "", line); line = strip(line)
       if (line ~ /^[ \t]*(#.*)?$/) return 0
       match(line, /^[ \t]*/); ind = RLENGTH; ws = substr(line, 1, ind); body = substr(line, ind + 1)
       listitem = (body ~ /^- /)
@@ -38,7 +49,15 @@ wt_review_origins_scan() {
       if (ci > 0) { key = substr(body, 1, ci - 1); val = trim(substr(body, ci + 1)) }
       return 1
     }
-    NR == FNR { if (parse($0) && ci > 0 && (isro(key) || nearmiss(key))) ro = 1; next }      # pass 1: is review_origins (or something that looks like it) in play at all?
+    # pass 1: is review_origins (or something that looks like it) in play at all? A key that opens a
+    # map under github and is not a known setting counts: it may be a misspelt header.
+    NR == FNR {
+      if (!parse($0)) next
+      if (ind == 0 && !listitem) top1 = trim(key)
+      if ((top1 == "repos" || top1 == "clone_paths") && ind == 2) next
+      if (ci > 0 && (isro(key) || nearmiss(key) || (top1 == "github" && ind == 2 && !known(key) && val == ""))) ro = 1
+      next
+    }
     {
       if (!parse($0)) next
       raw = $0; sub(/\r$/, "", raw)
@@ -48,7 +67,10 @@ wt_review_origins_scan() {
       }
       if (ro && top == "github" && (ws ~ /\t/ || ind % 2)) { bad("github: indent with 2 spaces per level (no tabs) when review_origins is used, not [" raw "]"); next }
       # the keys under repos and clone_paths are names a person chooses; one that looks like the setting is just a name
-      if ((top == "repos" || top == "clone_paths") && ind == 2) next
+      if ((top == "repos" || top == "clone_paths") && ind == 2) {
+        if (ci > 0 && (unq(key) ~ /\// || tolower(unq(val)) == "allow" || tolower(unq(val)) == "deny")) bad("unsupported line [" raw "]: an owner/repo or an allow/deny under " top ": it belongs under github: review_origins")
+        next
+      }
       if (inb == 1 && ind == 4 && !listitem && ci > 0) {
         o = unq(key)
         if (o !~ /^[A-Za-z0-9][A-Za-z0-9_-]*(\/[A-Za-z0-9._-]+)?$/) { bad("github.review_origins." o ": not an owner or owner/repo"); next }
@@ -71,15 +93,13 @@ wt_review_origins_scan() {
       # other line is refused, because a deny that lands anywhere else is dropped and the
       # repository it excluded is followed. (A file without it is none of this parser business,
       # except for a key that is plainly a misspelling of it.)
-      if (top == "github" && ci > 0 && ind == 2 && !known(key) && nearmiss(key)) { bad("unsupported key [" trim(key) "]: review_origins must be written exactly so"); next }
+      if (top == "github" && ci > 0 && ind == 2 && !known(key) && (nearmiss(key) || val == "")) { bad("unsupported key [" trim(key) "]: review_origins must be written exactly so"); next }
       if (ro) {
         if (top == "github" && ind >= 2 && !(inb == 1 && ind == 4)) {
           if (ind == 2 && !listitem && ci > 0 && known(key)) { /* a known setting */ }
           else if (inb == 2 || ind >= 4 || ind == 2) { bad("unsupported line [" raw "]: under github only the known settings (review_owner, review_origins, review_model, review_codex_model, copilot_reviewer) and the entries under review_origins are accepted when review_origins is used"); next }
         }
         if (top != "github" && top != "repos" && top != "clone_paths") {
-          v = tolower(unq(val))
-          if (ci > 0 && (v == "allow" || v == "deny")) { bad("unsupported line [" raw "]: an allow or deny outside github: review_origins"); next }
           if (ci > 0 && unq(key) ~ /\//) { bad("unsupported line [" raw "]: an owner/repo as a setting name outside github: review_origins"); next }
         }
         if (raw ~ /^(---|\.\.\.)[ \t]*$/) { bad("unsupported line [" raw "]: several YAML documents; review_origins is read from the first only"); next }

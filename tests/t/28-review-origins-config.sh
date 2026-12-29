@@ -174,7 +174,34 @@ other:
     owner-a/x: deny')" "refused" "after a document separator, or under another top-level key"
 assert_eq "$(refused 'default_base_branch: allow
 github:
-  review_owner: deny')" "accepted" "without review_origins in the file, a setting whose value happens to be allow or deny is not this parsers business"
+  review_owner: deny')" "accepted" "without review_origins in the file, a setting whose value happens to be allow or deny is not this parser's business"
+assert_eq "$(refused 'default_base_branch: allow
+github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow')" "accepted" "and with it, a value that is merely allow is a value"
+for V in 'owner-a: "allow # pending approval' 'owner-c: "allow'; do
+  assert_eq "$(refused "github:
+  review_origins:
+    $V")" "refused" "an unclosed quote is an unreadable value, not an allow: [$V]"
+done
+gen 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-a/x: "allow # not a comment"' >/dev/null 2>&1
+assert_eq "$?" "1" "a # inside quotes is part of the value, which is unreadable and refused"
+assert_eq "$(refused 'repos:
+  review-tool: example-org/tool
+github:
+   review_owner: owner-a')" "accepted" "a repository alias that looks like the setting does not switch strict mode on"
+assert_eq "$(refused 'repos:
+  owner-a/x: deny
+github:
+  review_owner: owner-a')" "refused" "an owner/repo or a deny as a repos alias is a misplaced entry"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  revew_orgns:
+    owner-a/x: denied')" "refused" "a misspelt header is refused even when the real key is absent"
 gen 'github:
   review_owner: owner-a
   review_origins:
