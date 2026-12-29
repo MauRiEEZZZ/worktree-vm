@@ -28,7 +28,15 @@ _wt_state_prepare() {  # $1=sid
     }
     fs.writeFileSync(file + ".tmp", JSON.stringify({ hooks }, null, 2) + "\n");
     fs.renameSync(file + ".tmp", file);
-    fs.appendFileSync(path.join(e.WT_S_META, e.WT_S_SID + ".events.jsonl"),
+    const log = path.join(e.WT_S_META, e.WT_S_SID + ".events.jsonl");
+    // a write cut short leaves a line without its newline: do not glue onto it
+    let cut = false;
+    try {
+      const fd = fs.openSync(log, "r"), size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
+      if (size) { fs.readSync(fd, last, 0, 1, size - 1); cut = last[0] !== 10; }
+      fs.closeSync(fd);
+    } catch {}
+    fs.appendFileSync(log, (cut ? "\n" : "") +
       JSON.stringify({ v: 1, event: "launch", launch, claude_version: e.WT_S_VERSION, ts: Date.now() }) + "\n");
     console.log(file);
   ' 2>/dev/null && return 0

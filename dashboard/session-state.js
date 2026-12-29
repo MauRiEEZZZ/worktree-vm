@@ -38,6 +38,8 @@ function reduce(entries) {
   let turnReason = null;                 // with its reason
   let elicited = false;                  // an open elicitation has no prompt to count
 
+  let ended = null;                      // how the main turn ended, until the next one
+
   const set = (state, ts, reason = null) => {
     if (BUSY.has(state)) s.waitingSince = null;
     else if (BUSY.has(s.state)) s.waitingSince = ts;
@@ -47,7 +49,8 @@ function reduce(entries) {
   };
   const keyOf = e => `${e.agent_id || ''} ${e.tool_name || ''}`;
   const waitingFor = () => [...pending.keys()].some(k => !QUESTION_TOOLS.has(k.split(' ')[1])) ? 'waiting: permission' : 'waiting: question';
-  const answered = ts => set(pending.size ? waitingFor() : 'working', ts);
+  // one wait is over: another may still be open
+  const answered = ts => set(pending.size ? waitingFor() : elicited ? 'waiting: question' : 'working', ts);
 
   for (const e of entries.slice(at + 1)) {
     if (e.launch !== launch.launch || e.event === 'launch') continue;
@@ -59,7 +62,7 @@ function reduce(entries) {
       s.transcriptPath = e.transcript_path || s.transcriptPath;
       s.lastEventTs = e.ts;
       // compaction can happen in the middle of a turn
-      if (e.source !== 'compact') { pending.clear(); set('finished', e.ts); }
+      if (e.source !== 'compact') { pending.clear(); ended = null; set('finished', e.ts); }
       continue;
     }
     if (s.sessionId === null && main) s.sessionId = e.session_id || null;
@@ -68,7 +71,7 @@ function reduce(entries) {
 
     switch (e.event) {
       case 'UserPromptSubmit':
-        if (main) { pending.clear(); set('working', e.ts); }
+        if (main) { pending.clear(); ended = null; set('working', e.ts); }
         break;
       case 'PermissionRequest':
         pending.set(keyOf(e), (pending.get(keyOf(e)) || 0) + 1);
@@ -106,9 +109,12 @@ function reduce(entries) {
           if (had && pending.size) set(waitingFor(), e.ts);
           else if (had && elicited) set('waiting: question', e.ts);
           else if (had) set(turn, e.ts, turnReason);
+          // a background agent's approved prompt made the card say working
+          if (e.event === 'SubagentStop' && ended && !pending.size && !elicited && s.state === 'working') set(ended.state, e.ts, ended.reason);
         } else if (e.event === 'Stop' || e.event === 'StopFailure') {
           pending.clear();
           set(e.event === 'Stop' ? 'finished' : 'failed', e.ts);
+          ended = { state: s.state, reason: null };
         } else if (e.event === 'SessionEnd' && e.reason !== 'clear' && e.reason !== 'resume') {
           pending.clear();
           set('ended', e.ts);
@@ -116,7 +122,11 @@ function reduce(entries) {
         break;
       }
       case 'Interrupt':
-        if (main) { pending.clear(); set('interrupted', e.ts, e.reason || null); }
+        if (main) {
+          pending.clear();
+          set('interrupted', e.ts, e.reason || null);
+          ended = { state: s.state, reason: s.stateReason };
+        }
         break;
       // Notification and anything unknown: recorded, no state change
     }

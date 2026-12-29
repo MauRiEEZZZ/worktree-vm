@@ -67,14 +67,16 @@ the current session.
 | `StopFailure` | main | `failed`; nothing pending |
 | `Interrupt` | main | `interrupted`, with `reason` as `stateReason` (`permission_denied` shows as *denied*, the others as *stopped*); nothing pending |
 | `SubagentStop`, or `Stop`/`SessionEnd` with `agent_id` | | the turn is unchanged; that agent's prompts are gone |
+| `SubagentStop` | the main turn had already ended, nothing left open | how that turn ended, not the `working` an approval left |
 | `SessionEnd` | main, `reason` `clear` or `resume` | unchanged; the next `SessionStart` continues |
 | `SessionEnd` | main, any other reason | `ended` |
 | `Notification` | | unchanged |
 
 `working` and `starting` count as working; `waitingMs` counts from the event that
-left them. "Waiting for you" is `waiting: permission`, `waiting: question`,
-`failed` and a hand-off; an idle prompt after a finished turn is not. Parking and
-hand-off keep their precedence.
+left them. The states that need a person are `waiting: permission`,
+`waiting: question` and `failed`, as does a hand-off; an idle prompt after a
+finished turn does not. The board does not group on this yet: only hand-offs have
+their own section. Parking and hand-off keep their precedence.
 
 ## Which source a session uses
 
@@ -107,6 +109,8 @@ Read the last lines against the table above.
   event.
 - `PermissionRequest` carries no `tool_use_id`, so two parallel calls of one tool
   can clear a prompt early.
+- A turn that goes on after `Stop` without a new prompt (another `Stop` hook
+  blocks the stop) reads as `finished` until the next event that changes state.
 - A background subagent outlives the main turn. A prompt it opened *before* the
   main `Stop` disappears from the card with that `Stop`.
 - A sandboxed command's network prompt sends only a `Notification`: the card

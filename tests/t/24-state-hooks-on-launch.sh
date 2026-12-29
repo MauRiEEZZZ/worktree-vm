@@ -102,6 +102,13 @@ assert_not_contains "$(last_launch)" "--settings" "without hooks"
 assert_contains "$OUT" "warning: no state hooks" "and says so"
 gone demo--stuck
 
+# a line cut short must not swallow the next launch
+printf '{"v":1,"event":"Sto' >> "$META/demo--plain.events.jsonl"
+run_wt "wt-resume demo plain" >/dev/null 2>&1
+last_launch >/dev/null
+assert_contains "$(tail -n1 "$META/demo--plain.events.jsonl")" '{"v":1,"event":"launch"' "the launch line starts on its own line"
+gone demo--plain
+
 # a resume that cannot install the hooks must not leave the previous launch's log
 mkdir -p "$META/demo--plain.hooks.json.tmp"
 run_wt "wt-resume demo plain" >/dev/null 2>&1

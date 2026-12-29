@@ -103,6 +103,33 @@ test('a subagent ending does not bring back an answered question', () => {
   assert.equal(s.stateReason, 'permission_denied');
 });
 
+test('an open question survives a parallel tool finishing', () => {
+  walk([...begin(), [ev('Elicitation'), 'waiting: question'], [ask('Bash', A), 'waiting: permission'],
+    [done('Bash', A), 'waiting: question'], [ev('ElicitationResult'), 'working']]);
+});
+
+test('one of two different prompts answered or gone leaves the other', () => {
+  const both = [[ask('AskUserQuestion'), 'waiting: question'], [ask('Bash', A), 'waiting: permission']];
+  walk([...begin(), ...both, [done('Bash', A), 'waiting: question']]);
+  walk([...begin(), ...both, [ev('SubagentStop', A), 'waiting: question']]);
+  // an elicitation does not outlive its turn
+  walk([...begin(), [ev('Elicitation'), 'waiting: question'], [ev('Stop'), 'finished'], [ask('Bash', A), 'waiting: permission'],
+    [ev('SubagentStop', A), 'finished']]);
+  walk([...begin(), [ev('Stop'), 'finished'], [ev('PermissionDenied', { tool_name: 'AskUserQuestion' }), 'finished']]);
+  const s = walk([...begin(), [start('resume', { session_id: undefined }), 'finished']]);
+  assert.equal(s.sessionId, 's1');
+});
+
+test('a background agent that ends gives the ended turn back', () => {
+  for (const [end, want] of [[ev('Stop'), 'finished'], [ev('Interrupt', { reason: 'stop' }), 'interrupted']]) {
+    const s = walk([...begin(), [end, want], [ask('Bash', A), 'waiting: permission'], [done('Bash', A), 'working'],
+      [ev('SubagentStop', A), want]]);
+    assert.equal(s.stateReason, end.reason || null);
+  }
+  // a turn that is running is not ended by it
+  walk([...begin(), [ev('Stop'), 'finished'], [prompt(), 'working'], [ev('SubagentStop', A), 'working']]);
+});
+
 test('the events that end a wait leave nothing pending', () => {
   // a prompt left behind would keep the next, unrelated prompt from clearing
   const fresh = [[ask('Read'), 'waiting: permission'], [done('Read'), 'working']];
