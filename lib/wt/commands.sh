@@ -389,6 +389,31 @@ wt-push() {
   echo "pushed: $br -> origin at $(git -C "$dir" rev-parse --short HEAD)"
 }
 
+# _wt_review_registered <owner/repo> <pr> <handle> : is the reviewer on the PR, as a
+#   requested reviewer or as the author of a review that is already there? Returns
+#   0 when it is, 1 when both lists were read and it is on neither, and 2 when it was
+#   not found and at least one list could not be read. GitHub lists the Copilot
+#   reviewer under a shorter login than the handle it is requested with ("Copilot"
+#   for "copilot-pull-request-reviewer[bot]"), so the handle's first word counts as
+#   a match too. Compared in lower case.
+_wt_review_registered() {
+  local repo="$1" num="$2" want="${3%\[bot\]}" requested reviews seen login failed=0
+  want="$(printf '%s' "$want" | tr '[:upper:]' '[:lower:]')"
+  # A failed call's output is dropped: gh api prints the error body on stdout.
+  requested="$(gh api "repos/$repo/pulls/$num/requested_reviewers" -q '.users[].login' 2>/dev/null)" \
+    || { requested=""; failed=1; }
+  reviews="$(gh api "repos/$repo/pulls/$num/reviews" -q '.[].user.login' 2>/dev/null)" \
+    || { reviews=""; failed=1; }
+  seen="$(printf '%s\n%s\n' "$requested" "$reviews" | tr '[:upper:]' '[:lower:]')"
+  while IFS= read -r login; do
+    login="${login%\[bot\]}"
+    [ -n "$login" ] || continue
+    { [ "$login" = "$want" ] || [ "$login" = "${want%%-*}" ]; } && return 0
+  done <<< "$seen"
+  [ "$failed" = 0 ] || return 2
+  return 1
+}
+
 # wt-pr-draft [<repo> <name>] [--title <t>] [--body-file <f>] : open the session's
 #   PR as a DRAFT and request the Copilot review. Draft only — taking a PR out of
 #   draft spends a person's time and stays a separate, deliberate act.
@@ -443,17 +468,31 @@ wt-pr-draft() {
   # Copilot's review is requested best-effort: the PR already exists, so a failure
   # here must not look like the whole command failed (re-running would refuse, and
   # rightly so). The reviewer handle is configurable because it is GitHub's to change.
+  # An exit 0 is not a registered request: where the Copilot review is not available
+  # for the repository, GitHub accepts the call and registers nothing. This used to
+  # print "requested review" there, and the caller waited for a review that never
+  # came. So the PR is read back, and only what is on it is reported; when the
+  # read-back fails, that is reported as "could not verify", not as absent.
   local rev="${WT_COPILOT_REVIEWER:-copilot-pull-request-reviewer[bot]}"
   if [ -n "$rev" ]; then
     if gh pr edit "$num" --repo "$repo" --add-reviewer "$rev" >/dev/null 2>&1 \
     || gh api "repos/$repo/pulls/$num/requested_reviewers" -X POST -f "reviewers[]=$rev" >/dev/null 2>&1; then
-      echo "requested review from $rev"
+      local registered=0
+      _wt_review_registered "$repo" "$num" "$rev" || registered=$?
+      case "$registered" in
+        0) echo "requested review from $rev" ;;
+        1) echo "GitHub accepted the review request for '$rev' but did not register it —"
+           echo "expect no review from it (the Copilot review may not be available for $repo)." ;;
+        *) echo "GitHub accepted the review request for '$rev', but reading it back failed:"
+           echo "could not verify it — check the reviewers on $repo#$num by hand." ;;
+      esac
     else
       echo "could not request '$rev' automatically — ask for the Copilot review in the PR UI,"
       echo "or set github.copilot_reviewer in your config if the handle changed."
     fi
   fi
   gh pr view "$num" --repo "$repo" --json url -q .url
+  return 0   # the PR exists, whether or not its url could be fetched
 }
 
 # wt-model <repo> <name> <model|default> : change a session's model and relaunch

@@ -70,8 +70,13 @@ wt-pr-draft [<repo> <name>] [--title <t>] [--body-file <f>]
   remote branch shows a diff nobody reviewed), and when a PR is already open for
   the branch. Without --title/--body-file it falls back to gh's --fill.
   The Copilot request is best-effort: the PR exists either way, so a failed
-  request reports itself instead of failing the command. The reviewer handle is
-  github.copilot_reviewer in your config — GitHub's to change, not ours to bake in.
+  request reports itself instead of failing the command. The PR is read back
+  afterwards: a request GitHub accepted but did not register (the Copilot review
+  is not available for every repository) is reported as such, so nobody waits for
+  it. When the read-back itself fails, the command says it could not verify the
+  request and names the PR to check by hand; the exit status stays 0. The
+  reviewer handle is github.copilot_reviewer in your config — GitHub's to change,
+  not ours to bake in.
 H
 ;;
     wt-restore) cat <<'H'
