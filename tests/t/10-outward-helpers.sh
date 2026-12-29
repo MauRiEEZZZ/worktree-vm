@@ -23,18 +23,27 @@ export WT_NO_LAUNCH=1
 GH_LOG="$T_TMP/gh.log"
 PR_OPEN="$T_TMP/pr-open"          # presence = "a PR exists for the branch"
 REVIEWER_LISTED="$T_TMP/reviewer-listed"   # content = logins GitHub lists as requested reviewers
+REVIEWS_BY="$T_TMP/reviews-by"             # content = logins that authored a review
+FAIL_REQUESTED="$T_TMP/fail-requested"     # presence = reading requested_reviewers fails
+FAIL_REVIEWS="$T_TMP/fail-reviews"         # presence = reading reviews fails
+FAIL_VIEW="$T_TMP/fail-view"               # presence = "gh pr view" fails
 cat > "$T_STUBS/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$1 \$2" in
   "pr list")   [ -f "$PR_OPEN" ] && echo 77; exit 0 ;;
   "pr create") touch "$PR_OPEN"; echo "https://github.test/example-org/demo-repo/pull/77"; exit 0 ;;
-  "pr view")   echo "https://github.test/example-org/demo-repo/pull/77"; exit 0 ;;
+  "pr view")   [ -f "$FAIL_VIEW" ] && exit 1; echo "https://github.test/example-org/demo-repo/pull/77"; exit 0 ;;
   "pr edit")   exit 0 ;;
   "api "*)     # the read-back after the review request: what GitHub lists on the PR
                case "\$*" in
                  *"-X POST"*) exit 0 ;;
-                 *requested_reviewers*) [ -f "$REVIEWER_LISTED" ] && cat "$REVIEWER_LISTED"; exit 0 ;;
+                 *requested_reviewers*)
+                   [ -f "$FAIL_REQUESTED" ] && { echo '{"message":"stub error"}'; exit 1; }
+                   [ -f "$REVIEWER_LISTED" ] && cat "$REVIEWER_LISTED"; exit 0 ;;
+                 */reviews*)
+                   [ -f "$FAIL_REVIEWS" ] && { echo '{"message":"stub error"}'; exit 1; }
+                   [ -f "$REVIEWS_BY" ] && cat "$REVIEWS_BY"; exit 0 ;;
                esac
                exit 0 ;;
 esac
@@ -130,6 +139,44 @@ assert_not_contains "$OUT" "requested review from" "another requested reviewer d
 rm -f "$PR_OPEN"; echo "copilot-pull-request-reviewer[bot]" > "$REVIEWER_LISTED"
 OUT="$(run_wt "wt-pr-draft demo feat-a --title t --body-file $T_TMP/body.md")"
 assert_contains "$OUT" "requested review from" "the handle itself on the PR counts as registered"
+
+# ---- wt-pr-draft: the reviewer in /reviews, and a read-back that fails -------
+# draft_again [switch...] : open the draft again with exactly these switches set
+draft_again() {
+  rm -f "$PR_OPEN" "$REVIEWER_LISTED" "$REVIEWS_BY" "$FAIL_REQUESTED" "$FAIL_REVIEWS" "$FAIL_VIEW"
+  local f; for f in "$@"; do touch "$f"; done
+}
+draft() {
+  RC=0
+  OUT="$(run_wt "wt-pr-draft demo feat-a --title t --body-file $T_TMP/body.md")" || RC=$?
+}
+assert_unverified() {
+  assert_contains "$OUT" "could not verify" "$1: it says it could not verify the request"
+  assert_contains "$OUT" "example-org/demo-repo#77" "$1: it names the PR"
+  assert_not_contains "$OUT" "did not register" "$1: it does not claim GitHub did not register it"
+  assert_not_contains "$OUT" "requested review from" "$1: it does not report a requested review"
+  assert_eq "$RC" "0" "$1: exit 0, the PR exists"
+}
+
+draft_again "$FAIL_REQUESTED"; draft
+assert_unverified "requested_reviewers fails"
+draft_again "$FAIL_REVIEWS"; draft
+assert_unverified "reviews fails"
+draft_again "$FAIL_REQUESTED" "$FAIL_REVIEWS"; draft
+assert_unverified "both read-backs fail"
+draft_again "$FAIL_REQUESTED" "$FAIL_REVIEWS" "$FAIL_VIEW"; draft
+assert_contains "$OUT" "example-org/demo-repo#77" "gh pr view fails too: it still names the PR"
+assert_eq "$RC" "0" "gh pr view fails too: exit 0, the PR exists"
+
+draft_again; printf 'Copilot\n' > "$REVIEWS_BY"; draft
+assert_contains "$OUT" "requested review from" "a reviewer only in /reviews counts as registered"
+draft_again "$FAIL_REQUESTED"; printf 'Copilot\n' > "$REVIEWS_BY"; draft
+assert_contains "$OUT" "requested review from" "found in /reviews counts, though the other read failed"
+draft_again "$FAIL_REVIEWS"; printf 'Copilot\n' > "$REVIEWER_LISTED"; draft
+assert_contains "$OUT" "requested review from" "found as requested reviewer counts, though the other read failed"
+draft_again; printf 'someone-else\n' > "$REVIEWS_BY"; draft
+assert_contains "$OUT" "did not register it" "another author's review does not count"
+draft_again; touch "$PR_OPEN"
 
 # ---- wt-pr-draft: never a second PR for the same branch ----------------------
 OUT="$(run_wt "wt-pr-draft demo feat-a")"
