@@ -143,6 +143,7 @@ command -v curl >/dev/null 2>&1 && curl -s "http://127.0.0.1:$T_DASH_PORT/api/re
 t_dash_stop
 assert_eq "$(t_wt_new_calls)" "" "no session starts for a PR whose head could not be read (it would not be on the PR's branch)"
 [ -s "$T_TMP/body" ] && assert_contains "$(cat "$T_TMP/body")" '1 PR(s) could not be checked' "and the poll status says how many could not be checked"
+[ -s "$T_TMP/body" ] && assert_contains "$(cat "$T_TMP/body")" '"partial":true' "and that it is partial: the rest of the list is fresh, which the panel shows as incomplete, not failed"
 t_gh_pr 1 feat/a "$S"
 
 # ---- the repository registry cannot be read: the poll says so, it does not look like a success -----------------

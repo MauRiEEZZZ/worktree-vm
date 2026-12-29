@@ -369,7 +369,7 @@ function renderOrigins(){
     + (un.length ? ` <span class="pill" title="origins that asked for your review and are not on the list">${un.length} not on the list</span>` : '')
     + (ORIGINS && !ORIGINS.enabled ? ` <span class="pill" title="PR_REVIEW_WATCH=0 in the service environment">watcher off</span>` : '')
     + (ORIGINS && ORIGINS.enabled && !ORIGINS.watching ? ` <span class="pill" title="no origin is allowed, so the watcher asks GitHub nothing">idle</span>` : '')
-    + (ORIGINS && ORIGINS.poll && ORIGINS.poll.error ? ` <span class="pill checks-failing" title="the list below may be out of date">${/^search hit its limit/.test(ORIGINS.poll.error) ? 'last poll incomplete' : 'last poll failed'}: ${esc(ORIGINS.poll.error)}</span>` : '')
+    + (ORIGINS && ORIGINS.poll && ORIGINS.poll.error ? ` <span class="pill checks-failing" title="the list below may be out of date">${ORIGINS.poll.partial ? 'last poll incomplete' : 'last poll failed'}: ${esc(ORIGINS.poll.error)}</span>` : '')
     + `<button id="originsToggle">${originsOpen?'hide':'show'}</button></div>`;
   let body = '';
   if(originsOpen){

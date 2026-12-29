@@ -775,7 +775,9 @@ async function pollReviewRequests() {
     }
     UNLISTED = unlisted;
     // a cut-off search is a poll that may have missed something: the panel says so
-    POLL = { at: Date.now(), error: startFailed ? `${startFailed} session(s) could not be started (see the service log)` : lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : null };
+    // a poll that finished but could not check or start everything is partial, not failed: the list is fresh, with gaps
+    const gaps = [startFailed ? `${startFailed} session(s) could not be started (see the service log)` : '', lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : '', truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : ''].filter(Boolean);
+    POLL = { at: Date.now(), error: gaps.length ? gaps.join('; ') : null, partial: gaps.length > 0 };
   } catch (e) { POLL = { at: Date.now(), error: String((e && e.message) || e) }; console.error('[pr-review] poll error:', (e && e.message) || e); }
 }
 

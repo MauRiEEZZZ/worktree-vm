@@ -381,6 +381,18 @@ github:
   review_owner: owner-a'; do
   assert_eq "$(refused "$CFG")" "accepted" "an inline list that merely mentions the word is a list of values: $(printf '%s' "$CFG" | sed -n 2p)"
 done
+for IND in ' ' '   ' '     '; do
+  assert_eq "$(refused "github:
+  review_owner: owner-a
+${IND}owner-a: deny")" "refused" "a deny at ${#IND} space(s) of indentation is refused with or without a review_origins header"
+done
+assert_eq "$(refused 'github: {
+  review_owner: owner-a,
+  owner-a: deny }')" "refused" "a multi-line flow map for github is refused"
+assert_eq "$(refused 'cors_origins: x
+github:
+  review_owner: owner-a
+  future: 1')" "accepted" "an unrelated top-level key ending in origins does not switch strict mode on"
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
 FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"
