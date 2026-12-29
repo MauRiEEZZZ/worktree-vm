@@ -68,4 +68,15 @@ t_dash_wait_poll
 t_dash_stop
 assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — nothing done" "a deny just before an already-existing worktree is recorded does nothing"
 assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and the ledger does not say the commit was handled"
+
+# ---- (6) the branch is checked out in another worktree: that step checks the deny before the ledger too ----
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt" "$T_HOME/wt-new.calls" "$T_GH_CALLS" "$T_HOME/repos/ra"
+git init -q -b main "$T_HOME/repos/ra"
+( cd "$T_HOME/repos/ra" && git config user.email t@t && git config user.name t && echo x > f && git add f && git commit -qm init && mkdir -p "$T_HOME/wt/ra" && git worktree add -q -b feat/a "$T_HOME/wt/ra/other" )
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+deny_hook on-poll-view
+t_dash_wait_poll
+t_dash_stop
+assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — nothing done" "a deny just before the branch-checked-out step does nothing"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and the ledger does not say the commit was handled"
 t_end

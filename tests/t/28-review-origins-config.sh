@@ -59,7 +59,7 @@ assert_contains "$OUT" "unsupported line" "a space before the colon of the heade
 OUT="$(gen 'github:
   review_origins:
   - owner-a/x: deny' 2>&1)"
-assert_contains "$OUT" "unsupported line" "a list at the key own indent is refused"
+assert_contains "$OUT" "unsupported" "a list at the key own indent is refused"
 OUT="$(gen 'github:
   review_owner: owner-a
   review_origins: [owner-a/x]' 2>&1)"
@@ -238,6 +238,51 @@ assert_eq "$?" "0" "a comment after the key is fine"
 gen 'github:
   review_origins: {}' >/dev/null 2>&1
 assert_eq "$?" "0" "while the documented empty default {} is fine"
+
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  owner-a/private: deny')" "refused" "a misplaced deny is refused even when there is no review_origins header at all"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  deny: [owner-a/private]')" "refused" "also as a list under another name"
+assert_eq "$(refused '---
+github:
+  review_owner: owner-a')" "accepted" "a leading --- is a normal first line"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+---
+github:
+  review_origins:
+    owner-a/x: deny')" "refused" "a second document is refused"
+assert_eq "$(refused 'dashboard:
+  docs/a.md: yes
+github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow')" "accepted" "a key with a slash in another section is not an origin"
+assert_eq "$(refused 'overlay:
+  reviewers: 3
+github:
+  review_owner: owner-a
+  extra_setting: x')" "accepted" "an unrelated key inside another section does not switch strict mode on"
+
+# the scanner is portable awk: the same answers under mawk and busybox awk, not only gawk
+for A in mawk busybox; do
+  command -v "$A" >/dev/null 2>&1 || continue
+  mkdir -p "$T_TMP/awk-$A"; ln -sf "$(command -v "$A")" "$T_TMP/awk-$A/awk"
+  # busybox is a multi-call binary: it needs to be called as awk, which the link name gives it
+  OLDPATH="$PATH"; PATH="$T_TMP/awk-$A:$PATH"
+  assert_eq "$(refused "$(cat "$T_REPO/config.example.yaml")")" "accepted" "the shipped example is accepted under $A"
+  assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-b: allow
+  review_model: ""
+    owner-a/private: deny')" "refused" "and a stray deny is refused under $A"
+  PATH="$OLDPATH"
+done
 
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
