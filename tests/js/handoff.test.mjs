@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,35 @@ test('a handed-over session says so through the API, and can be cleared', async 
 
     const after = await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json();
     assert.equal(after.find(x => x.name === 'feat-a').handoff, null, 'the session drops out of the handed-over group');
+
+    // the watcher's note about a review round is its OWN file: the session's hand-off came and went, the note is still there,
+    // and it is acknowledged on its own (the click records the text it showed; the watcher counts the round delivered only for that text)
+    const note = join(home, '.wt-meta', 'demo--feat-a.round');
+    writeFileSync(note, 'example-org/demo-repo#42 has new commits since aaaaaaaa — review round 2.\n');
+    const withNote = (await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json()).find(x => x.name === 'feat-a');
+    assert.match(withNote.round, /review round 2/, 'the note reaches the dashboard');
+    assert.equal(withNote.handoff, null, 'and is not the hand-off marker');
+    const post = (body, headers = {}) => fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round/ack`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const stale = await post({ note: 'a note the card showed before it was rewritten' });
+    assert.equal(stale.status, 409, 'an acknowledgement of another text than the one on disk is refused');
+    assert.equal(existsSync(note), true, 'and the note stays');
+    const ack = await post({ note: withNote.round });
+    assert.equal(ack.status, 200, 'the note the card showed can be acknowledged');
+    assert.equal(existsSync(note), false, 'and the note is really gone');
+    assert.match(readFileSync(join(home, '.wt-meta', 'demo--feat-a.round-ack'), 'utf8'), /review round 2/, 'with the text that was read, for the watcher to compare');
+    // a session id is not a path: ..%2F reaches outside ~/.wt-meta, and is refused like /resume refuses it
+    const outside = join(home, 'x--y.round-ack');
+    for (const bad of ['..%2F..%2Fx--y', '..%2Fx--y', 'a%2Fb--c', '-x--y']) {
+      const r = await fetch(`http://127.0.0.1:${port}/api/sessions/${bad}/round/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'x' }) });
+      assert.equal(r.status, 400, `${bad} is an invalid session id`);
+    }
+    assert.equal(existsSync(outside), false, 'and nothing was written outside the meta directory');
+    // a request from another origin cannot acknowledge it
+    writeFileSync(note, 'again\n');
+    const forged = await post({ note: 'again' }, { Origin: 'http://evil.example' });
+    assert.equal(forged.status, 403, 'a cross-origin request is refused');
+    assert.equal(existsSync(note), true, 'and the note is still there');
   } finally {
     child.kill();
     rmSync(home, { recursive: true, force: true });

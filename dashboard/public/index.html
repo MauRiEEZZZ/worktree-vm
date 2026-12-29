@@ -228,6 +228,7 @@ function card(s){
       </span>
     </div>
     ${s.handoff ? `<div class="handoff" title="the session is blocked on an outward step it may not do itself">🫱 ${esc(s.handoff)} <button data-handoffdone="${esc(s.id)}" style="font-size:11px;margin-left:6px" title="the outward step is done (or refused) — clear the flag">✓ done</button></div>` : ''}
+    ${s.round ? `<div class="handoff" title="the PR-review watcher owes this session a review round: read the note, then acknowledge it">🔁 ${esc(s.round)} <button data-rounddone="${esc(s.id)}" data-roundnote="${escAttr(s.round)}" style="font-size:11px;margin-left:6px" title="the note is read: acknowledge it, the watcher counts the round as delivered">✓ read</button></div>` : ''}
     ${s.recap ? `<div class="recap ${attCls}" title="latest state of the session">${esc(s.recap)}</div>` : (s.task ? `<div class="task">${esc(s.task.split('\n')[0])}</div>` : '')}
     ${s.activity ? `<pre class="act">${esc(s.activity)}</pre>` : ''}
   </div>`;
@@ -283,9 +284,10 @@ async function load(){
     // work is finished and sitting still until a person does the step they may not
     // do themselves. Buried in "work in progress" they read as just another idle
     // session, which is how one PR waited 3 hours and another 16.
-    const handed = data.filter(s => !s.parked && s.handoff);
-    const waitingRev = data.filter(s => !s.parked && !s.handoff && s.waitingReview);
-    const active = data.filter(s => !s.parked && !s.handoff && !s.waitingReview);
+    // (a review round the watcher owes the session counts: it is somebody's request, and it stays owed until acknowledged)
+    const handed = data.filter(s => !s.parked && (s.handoff || s.round));
+    const waitingRev = data.filter(s => !s.parked && !s.handoff && !s.round && s.waitingReview);
+    const active = data.filter(s => !s.parked && !s.handoff && !s.round && !s.waitingReview);
     const wip = active.filter(s => s.status==='running' || s.status==='starting')
       .sort((a,b) => pRank(a.priority)-pRank(b.priority) || (b.waitingMs||0)-(a.waitingMs||0));
     const rest = active.filter(s => !wip.includes(s));
@@ -307,6 +309,7 @@ async function load(){
     list.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => remove(b.getAttribute('data-rm')));
     list.querySelectorAll('[data-park]').forEach(b => b.onclick = () => setParked(b.getAttribute('data-park'), b.getAttribute('data-parked')!=='1', b));
     list.querySelectorAll('[data-handoffdone]').forEach(b => b.onclick = () => clearHandoff(b.getAttribute('data-handoffdone'), b));
+    list.querySelectorAll('[data-rounddone]').forEach(b => b.onclick = () => ackRound(b.getAttribute('data-rounddone'), b.getAttribute('data-roundnote'), b));
     list.querySelectorAll('[data-model]').forEach(sel => sel.onchange = () => setModel(sel.getAttribute('data-model'), sel.value, sel));
     list.querySelectorAll('[data-attach]').forEach(b => b.onclick = () => copyAttach(b.getAttribute('data-attach'), b));
     list.querySelectorAll('[data-resume]').forEach(b => b.onclick = () => resume(b.getAttribute('data-resume'), b));
@@ -466,8 +469,18 @@ async function setModel(sid, model, sel){
 }
 async function clearHandoff(sid, btn){
   if(btn){ btn.disabled = true; }
-  try { await fetch('/api/sessions/'+encodeURIComponent(sid)+'/handoff', {method:'DELETE'}); }
+  try { const r = await fetch('/api/sessions/'+encodeURIComponent(sid)+'/handoff', {method:'DELETE'}); if(!r.ok) throw new Error('HTTP '+r.status); }
   catch { alert('clearing the handoff flag failed'); }
+  finally { if(btn) btn.disabled = false; load(); }
+}
+async function ackRound(sid, note, btn){
+  if(btn){ btn.disabled = true; }
+  // the text the card showed goes with the click: only that note is acknowledged (a rewritten one is not, the list reloads)
+  try {
+    const r = await fetch('/api/sessions/'+encodeURIComponent(sid)+'/round/ack', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({note})});
+    if(!r.ok && r.status !== 409) throw new Error('HTTP '+r.status);
+  }
+  catch { alert('acknowledging the review round failed'); }
   finally { if(btn) btn.disabled = false; load(); }
 }
 async function setParked(sid, parked, btn){

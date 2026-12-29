@@ -39,8 +39,12 @@ assert_eq "$(cat "$MARK")" "demo is broken, needs a rebuild" "prose is not mista
 run_wt "wt-handoff demo feat-a --clear" >/dev/null 2>&1
 assert_no_path "$MARK" "--clear removes the marker"
 run_wt "cd '$T_HOME/wt/demo/feat-a' && wt-handoff 'ready'" >/dev/null 2>&1
-run_wt "wt-rm demo feat-a" >/dev/null 2>&1
+echo "example-org/demo-repo#42 has new commits since aaaaaaaa — review round 2." > "$T_HOME/.wt-meta/demo--feat-a.round"
+RM_ERR="$(run_wt "wt-rm demo feat-a" 2>&1 >/dev/null)"
 assert_no_path "$MARK" "wt-rm cleans it up with the rest of the markers"
+assert_no_path "$T_HOME/.wt-meta/demo--feat-a.round" "and the watcher's note"
+assert_contains "$RM_ERR" "dropping pending hand-off for demo--feat-a: ready" "and says what it dropped, instead of losing it silently"
+assert_contains "$RM_ERR" "dropping unread review-round note for demo--feat-a" "the unread round too (it stays owed and goes to a new session)"
 
 # ---- an empty call refuses instead of writing an empty flag -------------------
 OUT="$(run_wt "cd '$T_HOME/wt/demo' && wt-handoff" 2>&1)"

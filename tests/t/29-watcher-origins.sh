@@ -63,6 +63,12 @@ t_gh_search '[
  {"number":2,"url":"https://github.com/owner-a/x/pull/2","title":"t2","repository":{"nameWithOwner":"owner-a/x"}},
  {"number":3,"url":"https://github.com/owner-b/z/pull/3","title":"t3","repository":{"nameWithOwner":"owner-b/z"}}]'
 
+# ---- an env entry whose origin cannot be read may have been a deny: the watcher does not run on the rest ----
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow,owner-a/x/=deny" t_dash_poll
+assert_eq "$(t_wt_new_calls)" "" "owner-a/x/=deny cannot be read: nothing starts, not even for owner-a/y"
+assert_contains "$(cat "$T_DASH_LOG")" "PR_REVIEW_ORIGINS has an entry that cannot be read" "and the log says which setting"
+
 # ---- a toggle file that cannot be read does not run the watcher on a guess ---------------------
 fresh
 mkdir -p "$T_HOME/.wt-meta"; echo '{not json' > "$T_HOME/.wt-meta/review-origins.json"

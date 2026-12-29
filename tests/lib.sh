@@ -101,14 +101,37 @@ case "$1 $2" in
     esac ;;
   "api graphql")
     if [ -f "$d/graphql.rc" ]; then echo 'graphql failed' >&2; exit "$(cat "$d/graphql.rc")"; fi
-    cat "$d/graphql.json" 2>/dev/null || echo '{}' ;;
+    cat "$d/graphql.json" 2>/dev/null || echo '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}' ;;
   *) echo '[]' ;;
 esac
 GHEOF
   chmod +x "$T_STUBS/gh"
 }
 t_gh_search() { mkdir -p "$T_GH_DIR"; printf '%s\n' "$1" > "$T_GH_DIR/search.json"; }
-t_gh_pr() { mkdir -p "$T_GH_DIR"; printf '{"headRefName":"%s","headRefOid":"%s","baseRefName":"%s"}\n' "$2" "$3" "${4:-main}" > "$T_GH_DIR/pr-$1.json"; }
+t_gh_pr() {
+  mkdir -p "$T_GH_DIR"; printf '{"headRefName":"%s","headRefOid":"%s","baseRefName":"%s"}\n' "$2" "$3" "${4:-main}" > "$T_GH_DIR/pr-$1.json"
+  # with a sandbox origin (t_real_heads) the PR head is also served the way GitHub serves it
+  [ -n "${T_ORIGIN:-}" ] && git -C "$T_ORIGIN" cat-file -e "$3" 2>/dev/null && git -C "$T_ORIGIN" update-ref "refs/pull/$1/head" "$3"
+  return 0
+}
+# t_real_heads: after $T_HOME/repos/demo is a git clone. Gives the clone a bare origin and sets
+# A, B and C to three real commits in a chain, all present on the origin, so that a PR head can be
+# fetched the way the watcher fetches it (refs/pull/<n>/head, see t_gh_pr).
+t_real_heads() {
+  T_ORIGIN="$T_HOME/origin.git"; rm -rf "$T_ORIGIN"; git init -q --bare -b main "$T_ORIGIN"
+  local c="$T_HOME/repos/demo" tree
+  git -C "$c" remote remove origin 2>/dev/null; git -C "$c" remote add origin "$T_ORIGIN"
+  git -C "$c" push -q origin main:refs/heads/main
+  tree="$(git -C "$c" rev-parse 'main^{tree}')"
+  A="$(git -C "$c" -c user.name=t -c user.email=t@t commit-tree "$tree" -m a)"
+  B="$(git -C "$c" -c user.name=t -c user.email=t@t commit-tree "$tree" -p "$A" -m b)"
+  C="$(git -C "$c" -c user.name=t -c user.email=t@t commit-tree "$tree" -p "$B" -m c)"
+  git -C "$c" push -q origin "$C:refs/heads/chain"
+}
+t_gh_requests() {   # t_gh_requests <viewer> <login@iso-time[@Type]>... : the review-request events `gh api graphql` returns
+  mkdir -p "$T_GH_DIR"; rm -f "$T_GH_DIR/graphql.rc"
+  node -e 'const [v,...e]=process.argv.slice(1);console.log(JSON.stringify({data:{viewer:{login:v},repository:{pullRequest:{timelineItems:{nodes:e.map(x=>{const [l,t,k]=x.split("@");return {createdAt:t,requestedReviewer:{__typename:k||"User",login:l}}})}}}}}))' "$@" > "$T_GH_DIR/graphql.json"
+}
 t_dash_start() {
   : > "$T_DASH_LOG"
   PORT=0 WT_SESSIONS_DIR="$T_HOME/.wt-sessions" PR_REVIEW_POLL_MS="${T_POLL_MS:-3600000}" DIGEST=0 node "$T_REPO/dashboard/server.js" >> "$T_DASH_LOG" 2>&1 &
