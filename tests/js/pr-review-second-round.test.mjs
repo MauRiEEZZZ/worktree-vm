@@ -30,6 +30,10 @@ if [ "$1" = pr ] && [ "$2" = view ]; then
   echo '{"headRefName":"feat/x","headRefOid":"${sha}"}'
   exit 0
 fi
+if [ "$1" = api ] && [ "$2" = graphql ]; then
+  echo '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}'
+  exit 0
+fi
 echo '[]'
 `);
   chmodSync(join(bin, 'gh'), 0o755);
@@ -104,7 +108,7 @@ test('a gh hiccup that hides the head SHA never re-reviews on a guess', async ()
   }
 });
 
-test('when the branch is still checked out, the round is handed to the session that holds it', async () => {
+test('when the branch is still checked out by a session that is not running, the round starts its own session from the PR head', async () => {
   const home = mkdtempSync(join(tmpdir(), 'wt-test-round2c.'));
   mkdirSync(join(home, 'bin'));
   writeFileSync(join(home, '.bashrc'), 'wt-repos() { echo "demo example-org/demo-repo"; }\n');
@@ -124,17 +128,16 @@ test('when the branch is still checked out, the round is handed to the session t
   try {
     recordRound(home, 'demo--review-42', A, 1);
     const out = await poll(home, B);
-    assert.doesNotMatch(out, /DRYRUN would start/, 'no second worktree is attempted for a branch already out');
-    assert.match(out, /handed to demo--review-42 \(round 2\)/, 'the log names who got it');
-    const marker = readFileSync(join(home, '.wt-meta', 'demo--review-42.handoff'), 'utf8');
-    assert.match(marker, /example-org\/demo-repo#42 has new commits since aaaaaaaa — review round 2/,
-      'and that session is flagged on the dashboard instead of the news being lost in a log');
+    // nothing is running here (no tmux session): a note to that session would sit unread, so the round starts its own
+    // session (review-42-r2, off the PR head, not a second checkout of the branch that is already out)
+    assert.match(out, /DRYRUN would start demo--review-42-r2 /, 'a stopped holder is not handed the round');
+    assert.equal(existsSync(join(home, '.wt-meta', 'demo--review-42.round')), false, 'and no note is left where nobody reads it');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('a round for a PR that already has a session is handed to that session', async () => {
+test('a round for a PR whose session is not running starts its own session instead of leaving a note nobody reads', async () => {
   const home = mkdtempSync(join(tmpdir(), 'wt-test-round2d.'));
   mkdirSync(join(home, 'bin'));
   writeFileSync(join(home, '.bashrc'), 'wt-repos() { echo "demo example-org/demo-repo"; }\n');
@@ -151,11 +154,9 @@ test('a round for a PR that already has a session is handed to that session', as
   try {
     recordRound(home, 'demo--review-42', A, 1);
     const out = await poll(home, B);
-    assert.doesNotMatch(out, /DRYRUN would start/, 'no second session is created for a PR someone owns');
-    assert.match(out, /handed to demo--feat-x \(round 2\)/, 'the log names who got it');
-    const marker = readFileSync(join(home, '.wt-meta', 'demo--feat-x.handoff'), 'utf8');
-    assert.match(marker, /example-org\/demo-repo#42 has new commits since aaaaaaaa — review round 2/,
-      'and that session is flagged on the dashboard rather than the round being dropped');
+    assert.match(out, /DRYRUN would start demo--review-42-r2 /, 'the round is not dropped, and not left as a note for a session that is not running');
+    assert.equal(existsSync(join(home, '.wt-meta', 'demo--feat-x.round')), false, 'no note for it');
+    assert.equal(existsSync(join(home, '.wt-meta', 'demo--feat-x.handoff')), false, 'and its own marker is untouched');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -172,8 +173,8 @@ test('an unchanged PR that already has a session stays quiet', async () => {
   try {
     recordRound(home, 'demo--review-42', A, 1);
     await poll(home, A);
-    assert.equal(existsSync(join(home, '.wt-meta', 'demo--feat-x.handoff')), false,
-      'no marker when nothing moved — the dashboard must not fill with noise');
+    assert.equal(existsSync(join(home, '.wt-meta', 'demo--feat-x.round')), false,
+      'no note when nothing moved — the dashboard must not fill with noise');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
