@@ -196,6 +196,17 @@ owner-a: deny'; do
   assert_eq "$(refused "$CFG")" "refused" "a misplaced deny in any section is refused: $(printf '%s' "$CFG" | tail -2 | tr '\n' ' ')"
 done
 assert_eq "$(refused 'github:
+  review_origins:
+    owner-a: allow
+repos:
+  review_origins:
+    owner-a: deny')" "refused" "a review_origins block under repos is not an alias: it is refused, with its deny"
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+clone_paths:
+  review_origins:
+    owner-a: deny')" "refused" "nor under clone_paths"
+assert_eq "$(refused 'github:
   review_owner: owner-a
   token:')" "refused" "an unknown github key that opens a map is refused, and the message lists what is accepted"
 OUT="$(gen 'github:

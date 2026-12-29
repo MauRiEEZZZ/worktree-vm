@@ -392,9 +392,10 @@ function renderOrigins(){
   }
   // The panel refreshes on the page's timer; what is being typed must survive that.
   const typed = $('#originAdd'), typedFocus = !!typed && document.activeElement === typed;
+  const caret = typed ? [typed.selectionStart, typed.selectionEnd] : null;
   if(typed) originsTyped = typed.value;   // kept in a variable: a failed refresh removes the field, the text must outlive that
   el.innerHTML = head + body;
-  const again = $('#originAdd'); if(again){ again.value = originsTyped; if(typedFocus) again.focus(); }
+  const again = $('#originAdd'); if(again){ again.value = originsTyped; if(typedFocus){ again.focus(); if(caret && caret[0] != null) try{ again.setSelectionRange(caret[0], caret[1]); }catch{} } }
   $('#originsToggle').onclick = () => { originsOpen = !originsOpen; renderOrigins(); };
   el.querySelectorAll('[data-ostate]').forEach(b => b.onclick = () => originsCall(b.getAttribute('data-origin'), b.getAttribute('data-ostate')));
   el.querySelectorAll('[data-oadd]').forEach(b => b.onclick = () => originsCall(($('#originAdd').value||'').trim(), b.getAttribute('data-oadd'), true));

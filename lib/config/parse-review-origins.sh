@@ -54,7 +54,7 @@ wt_review_origins_scan() {
     NR == FNR {
       if (!parse($0)) next
       if (ind == 0 && !listitem) top1 = trim(key)
-      if ((top1 == "repos" || top1 == "clone_paths") && ind == 2) next
+      if ((top1 == "repos" || top1 == "clone_paths") && ind == 2 && val != "") next
       if (ci > 0 && (isro(key) || ((ind == 0 || (top1 == "github" && ind == 2)) && nearmiss(key)) || (top1 == "github" && ind == 2 && !known(key) && val == ""))) ro = 1
       next
     }
@@ -68,7 +68,7 @@ wt_review_origins_scan() {
       }
       if (ro && top == "github" && (ws ~ /\t/ || ind % 2)) { bad("github: indent with 2 spaces per level (no tabs) when review_origins is used, not [" raw "]"); next }
       # the keys under repos and clone_paths are names a person chooses; one that looks like the setting is just a name
-      if ((top == "repos" || top == "clone_paths") && ind == 2) {
+      if ((top == "repos" || top == "clone_paths") && ind == 2 && val != "") {
         if (ci > 0 && (unq(key) ~ /\// || tolower(unq(val)) == "allow" || tolower(unq(val)) == "deny")) bad("unsupported line [" raw "]: an owner/repo or an allow/deny under " top ": it belongs under github: review_origins")
         next
       }

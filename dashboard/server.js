@@ -474,6 +474,9 @@ async function createSession(body, allowed) {
 // A persistent ledger (review-seen.json) makes it idempotent per REVIEWED STATE, not per
 // PR: it records the head SHA each round was started on, so the same request is never
 // handled twice, while new commits from the author DO get a fresh round.
+// The ledger and the session lookup are below, after the origin rules the watcher filters by.
+
+// --- the origin rules the watcher filters by ---
 // The origin rules in force: the config's (PR_REVIEW_ORIGINS, PR_REVIEW_OWNER) with the
 // toggle file laid over them, read fresh every time so a click needs no restart and a
 // provision, which rewrites the env file but not this one, cannot undo it.
@@ -492,7 +495,8 @@ function effectiveRules() { const t = readToggles(); return t === null ? null : 
 // between take seconds): a deny clicked meanwhile wins. An unreadable toggle file is "no".
 function stillAllowed(full) { const r = effectiveRules(); return r !== null && ORIGINS.matchOrigin(r, full).allowed; }
 let POLL = { at: 0, error: null };   // how the last poll ended; the list shown in the dashboard is only as fresh as that
-let UNLISTED = new Map();   // origins that asked for a review in the last poll and match no rule: owner/repo -> { pr, title, at }
+let UNLISTED = new Map();   // origins that asked for a review in the last poll and match no rule: owner/repo -> { pr, title, at, registered }
+// --- the ledger (review-seen.json), see the description above ---
 function readSeen() { try { return JSON.parse(fs.readFileSync(REVIEW_SEEN, 'utf8')); } catch { return {}; } }
 function writeSeen(o) { try { fs.mkdirSync(WT_META, { recursive: true }); fs.writeFileSync(REVIEW_SEEN, JSON.stringify(o, null, 2)); } catch {} }
 // main-clone path for a repo key (mirrors the bash _wt_clonepath: config override wins)
