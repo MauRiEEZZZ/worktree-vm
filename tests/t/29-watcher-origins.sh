@@ -81,4 +81,17 @@ assert_contains "$(t_wt_new_calls)" "ra review-1 " "the session is for the PR th
 assert_contains "$(t_wt_new_calls)" "--branch feat/a" "on that PR's branch, not the branch of a PR its title links to"
 assert_contains "$(cat "$T_HOME/.wt-sessions/ra--review-1.json")" '"sourceNumber": 1' "and its metadata says #1"
 assert_contains "$(cat "$T_HOME/.wt-sessions/ra--review-1.json")" '"sourceRepo": "owner-a/y"' "of owner-a/y, not of the denied owner-d"
+
+# ---- a `ref` in a POST /api/sessions body is not a way to name the PR ---------------------------
+# The watcher tells createSession which PR it checked; that is an argument of the caller. The
+# route passes the request body, so a `ref` there must change nothing.
+command -v curl >/dev/null 2>&1 && {
+  fresh
+  PR_REVIEW_WATCH=0 t_dash_start
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$T_DASH_PORT/api/sessions" -H 'Content-Type: application/json' -d '{"repo":"ra","prompt":"hello there","ref":{"number":"../../escaped","repo":"x/y","kind":"pr","url":"u"}}')"
+  t_dash_stop
+  assert_eq "$CODE" "202" "a session is created from the prompt"
+  assert_eq "$(ls "$T_HOME/.wt-sessions")" "ra--hello-there.json" "named from the prompt, not from a ref in the body (and nothing written outside the sessions directory)"
+  assert_not_contains "$(cat "$T_HOME/.wt-sessions/ra--hello-there.json")" "escaped" "and the body's ref is nowhere in its metadata"
+}
 t_end

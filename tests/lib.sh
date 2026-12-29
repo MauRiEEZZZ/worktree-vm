@@ -57,7 +57,7 @@ t_use_stubs() {  # copy named stubs from tests/stubs into the test PATH
 # ---- helpers ---------------------------------------------------------------------
 ttmux() { "$T_STUBS/tmux" "$@"; }   # explicit: tmux on the test-private socket
 # The operator's own watcher/dashboard settings must not leak into a server the tests start.
-unset PR_REVIEW_WATCH PR_REVIEW_DRYRUN PR_REVIEW_OWNER PR_REVIEW_ORIGINS PR_REVIEW_MODEL PR_REVIEW_CODEX_MODEL PR_REVIEW_POLL_MS
+unset PR_REVIEW_WATCH PR_REVIEW_DRYRUN PR_REVIEW_OWNER PR_REVIEW_ORIGINS PR_REVIEW_MODEL PR_REVIEW_CODEX_MODEL PR_REVIEW_POLL_MS WT_CLONE_PATHS
 
 t_sandbox_home() { HOME="$T_HOME"; export HOME; }
 

@@ -397,7 +397,9 @@ async function refTitle(ref) {
 }
 // `allowed`, if given, is asked once more right before the session is written and spawned, with
 // nothing awaited in between: the lookups above take seconds, and a deny clicked meanwhile wins.
-async function createSession(body, allowed) {
+// `forcedRef`, if given, is the PR the caller already knows this session is for ({url, repo, kind, number});
+// it is an argument of the caller, never read from the request body.
+async function createSession(body, allowed, forcedRef) {
   const repos = await getRepos();
   const key = body.repo;                                  // REQUIRED — the work repo is explicit,
   if (!key || !repos[key]) return { error: 'pick a repo' }; // never inferred from the URL
@@ -412,7 +414,7 @@ async function createSession(body, allowed) {
   // The caller that already knows which PR this is (the watcher, which checked its origin) says so;
   // otherwise the first GitHub URL in the prompt is the reference, which is only right when the
   // prompt is the user's own: a PR title written by someone else can carry any link.
-  const ref = body.ref || parseGitHubRef(promptText);     // URL is reference/context + naming only
+  const ref = forcedRef || parseGitHubRef(promptText);    // URL is reference/context + naming only
   let title = '';
   if (ref) { title = await refTitle(ref); if (!name) name = `${ref.number}-${slugify(title)}`; }
   if (!name && task) name = slugify(task.split('\n')[0].split(/\s+/).slice(0, 6).join(' '));
@@ -730,7 +732,7 @@ async function pollReviewRequests() {
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
-      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef), ref: { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number } }, () => stillAllowed(full));
+      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) }, () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number });
       if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round, at: Date.now() }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${round})`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at
