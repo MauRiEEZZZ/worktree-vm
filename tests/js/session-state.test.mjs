@@ -1,0 +1,153 @@
+// dashboard/session-state.js: the transition table of docs/session-state.md, and
+// which sessions are read from their events at all.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const { parseLog, reduce, readState } = createRequire(import.meta.url)('../../dashboard/session-state.js');
+
+let ts = 1000;
+const launch = (id = 'L1', extra = {}) => ({ v: 1, ts: ++ts, event: 'launch', launch: id, claude_version: '2.1.358', ...extra });
+const ev = (event, extra = {}) => ({ v: 1, ts: ++ts, event, launch: 'L1', session_id: 's1', ...extra });
+const start = (source = 'startup', extra = {}) => ev('SessionStart', { source, transcript_path: '/t/s1.jsonl', ...extra });
+const prompt = () => ev('UserPromptSubmit');
+const ask = (tool = 'Bash', extra = {}) => ev('PermissionRequest', { tool_name: tool, ...extra });
+const done = (tool = 'Bash', extra = {}) => ev('PostToolUse', { tool_name: tool, ...extra });
+const A = { agent_id: 'a1' };
+
+// each step is [line, state expected after it]
+function walk(steps) {
+  const lines = [];
+  for (const [i, [line, want]] of steps.entries()) {
+    lines.push(line);
+    assert.equal(reduce(lines).state, want, `step ${i + 1}: ${line.event} ${line.source || line.tool_name || line.reason || ''}`);
+  }
+  return reduce(lines);
+}
+const begin = () => [[launch(), 'starting'], [start(), 'finished'], [prompt(), 'working']];
+
+test('a turn: permission, question, answer, finished, ended', () => {
+  walk([...begin(),
+    [ask(), 'waiting: permission'], [ev('Notification', { notification_type: 'permission_prompt' }), 'waiting: permission'],
+    [done(), 'working'],
+    [ev('PreToolUse', { tool_name: 'AskUserQuestion' }), 'waiting: question'],
+    [ask('AskUserQuestion'), 'waiting: question'], [done('AskUserQuestion'), 'working'],
+    [ev('PreToolUse', { tool_name: 'ExitPlanMode' }), 'waiting: question'], [done('ExitPlanMode'), 'working'],
+    [ev('Elicitation', { mcp_server_name: 'demo' }), 'waiting: question'], [ev('ElicitationResult'), 'working'],
+    [ev('Stop'), 'finished'], [ev('Notification', { notification_type: 'idle_prompt' }), 'finished'],
+    [ev('SessionEnd', { reason: 'prompt_input_exit' }), 'ended'],
+  ]);
+});
+
+test('a failed tool and an auto-mode denial clear their prompt', () => {
+  walk([...begin(), [ask(), 'waiting: permission'], [ev('PostToolUseFailure', { tool_name: 'Bash' }), 'working'],
+    [ask(), 'waiting: permission'], [ev('PermissionDenied', { tool_name: 'Bash' }), 'working']]);
+});
+
+test('two prompts need two results; another tool clears nothing', () => {
+  walk([...begin(), [ask(), 'waiting: permission'], [ask(), 'waiting: permission'], [done('Read'), 'waiting: permission'],
+    [done(), 'waiting: permission'], [done(), 'working']]);
+});
+
+test('an answered question leaves another agent\'s prompt open', () => {
+  walk([...begin(), [ask('Bash', A), 'waiting: permission'], [ask('AskUserQuestion'), 'waiting: permission'],
+    [done('AskUserQuestion'), 'waiting: permission'], [done('Bash', A), 'working']]);
+});
+
+test('compaction in the middle of a turn changes nothing', () => {
+  const s = walk([...begin(), [start('compact', { transcript_path: '/t/new.jsonl' }), 'working'], [done(), 'working']]);
+  assert.equal(s.transcriptPath, '/t/new.jsonl');
+});
+
+test('a turn ending closes an open prompt', () => {
+  walk([...begin(), [ask(), 'waiting: permission'], [ev('Stop'), 'finished'], [done(), 'finished']]);
+  walk([...begin(), [ask(), 'waiting: permission'], [prompt(), 'working'], [done(), 'working']]);
+  walk([...begin(), [ev('StopFailure', { error: 'rate_limit' }), 'failed']]);
+});
+
+test('interrupted keeps the reason', () => {
+  for (const reason of ['permission_denied', 'stop']) {
+    const s = walk([...begin(), [ask(), 'waiting: permission'], [ev('Interrupt', { reason }), 'interrupted']]);
+    assert.equal(s.stateReason, reason);
+  }
+  assert.equal(walk([...begin(), [ev('Interrupt', { reason: 'stop' }), 'interrupted'], [prompt(), 'working']]).stateReason, null);
+});
+
+test('a subagent neither ends the turn nor the session', () => {
+  walk([...begin(), [ev('SubagentStop', A), 'working'], [ev('Stop', A), 'working'], [ev('SessionEnd', { ...A, reason: 'other' }), 'working']]);
+});
+
+test('a subagent\'s prompt shows and clears, by result or by its end', () => {
+  walk([...begin(), [ask('Bash', A), 'waiting: permission'], [done(), 'waiting: permission'], [done('Bash', A), 'working']]);
+  walk([...begin(), [ask('Bash', A), 'waiting: permission'], [ev('SubagentStop', A), 'working']]);
+  // a background agent asking after the turn ended
+  walk([...begin(), [ev('Stop'), 'finished'], [ask('Bash', A), 'waiting: permission'], [ev('SubagentStop', A), 'finished']]);
+});
+
+test('foreign sessions and late lines of an older launch are ignored', () => {
+  walk([...begin(), [ev('Stop', { session_id: 'other' }), 'working']]);
+  walk([...begin(), [ev('Stop'), 'finished'], [launch('L2'), 'starting'], [prompt(), 'starting']]);
+});
+
+test('/clear switches session and transcript', () => {
+  const s = walk([...begin(), [ev('SessionEnd', { reason: 'clear' }), 'working'],
+    [start('clear', { session_id: 's2', transcript_path: '/t/s2.jsonl' }), 'finished'],
+    [ev('UserPromptSubmit', { session_id: 's2' }), 'working'], [ev('Stop'), 'working']]);
+  assert.equal(s.transcriptPath, '/t/s2.jsonl');
+  walk([...begin(), [ev('SessionEnd', { reason: 'resume' }), 'working']]);
+});
+
+test('resume after an ended session, and after one without an end', () => {
+  const l2 = { launch: 'L2' };
+  for (const last of [ev('SessionEnd', { reason: 'other' }), ask()]) {
+    walk([...begin(), [last, last.event === 'SessionEnd' ? 'ended' : 'waiting: permission'],
+      [launch('L2'), 'starting'], [start('resume', l2), 'finished'], [ev('UserPromptSubmit', l2), 'working']]);
+  }
+});
+
+test('waitingSince is the event that left working', () => {
+  const lines = [launch(), start(), prompt()];
+  assert.equal(reduce(lines).waitingSince, null);
+  const asked = ask();
+  lines.push(asked, ev('Stop'));
+  assert.equal(reduce(lines).waitingSince, asked.ts);
+});
+
+test('a partial last line is left alone, a bad one counted', () => {
+  const text = `${JSON.stringify(launch())}\ngarbage\n{"v":2,"event":"Stop","launch":"L1"}\n${JSON.stringify(start())}\n{"v":1,"event":"UserPr`;
+  const { entries, skipped } = parseLog(text);
+  assert.equal(entries.length, 2);
+  assert.equal(skipped, 2);
+});
+
+test('which logs are a source', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-state-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let n = 0;
+  const log = lines => { const f = path.join(dir, `${++n}.jsonl`); fs.writeFileSync(f, lines.map(l => `${JSON.stringify(l)}\n`).join('')); return f; };
+  const now = 10_000_000;
+  const source = (file, agent = 'claude') => readState(file, { agent, now }).source;
+  const fresh = extra => launch('L1', { ts: now - 59_000, ...extra });
+
+  assert.equal(source(log([launch(), start()])), 'events');
+  assert.equal(source(log([launch(), start()]), 'codex'), 'screen');
+  assert.equal(source(path.join(dir, 'missing')), 'screen');
+  assert.equal(source(dir), 'screen');
+  assert.equal(source(log([])), 'screen');
+  assert.equal(source(log(['garbage'])), 'screen');
+  assert.equal(source(log([start()])), 'screen', 'no launch line');
+  assert.equal(source(log([fresh()])), 'events');
+  assert.equal(readState(log([fresh()]), { agent: 'claude', now }).state, 'starting');
+  assert.equal(source(log([launch('L1', { ts: now - 61_000 })])), 'screen');
+  for (const [version, want] of [['2.1.334', 'screen'], ['2.1.335', 'events'], ['2.2.0', 'events'], ['', 'screen'], ['10.0.0', 'events']]) {
+    assert.equal(source(log([launch('L1', { claude_version: version }), start()])), want, `version ${version}`);
+  }
+  // the file is read again when it grows
+  const f = log([launch(), start()]);
+  assert.equal(readState(f, { agent: 'claude', now }).state, 'finished');
+  fs.appendFileSync(f, `${JSON.stringify(prompt())}\n`);
+  assert.equal(readState(f, { agent: 'claude', now }).state, 'working');
+});

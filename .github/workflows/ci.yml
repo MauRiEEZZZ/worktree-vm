@@ -34,6 +34,7 @@ jobs:
         run: |
           set -e
           node --check dashboard/server.js
+          node --check dashboard/session-state.js
           node --check lib/wt/state-hook
 
       - name: shellcheck (error severity)
