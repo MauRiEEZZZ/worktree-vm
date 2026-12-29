@@ -889,6 +889,44 @@ function send(res, code, data, type) {
 function readBody(req) {
   return new Promise((resolve) => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } }); });
 }
+// --- review origins (the watcher's allow/deny list, clickable) ---------------
+// What the dashboard shows and changes. The state a click writes lives in
+// ~/.wt-meta/review-origins.json, NOT in the generated dashboard.env: a provision
+// regenerates that file and would undo it. The write goes through the same guard() as
+// every other mutating route (it runs before routing, at the top of the handler).
+function reviewOriginsView() {
+  const eff = effectiveRules();
+  if (eff === null) return null;
+  const anyAllowed = [...eff.values()].some(r => r.state === 'allow');
+  return {
+    enabled: PR_REVIEW_WATCH,                    // PR_REVIEW_WATCH is not 0
+    watching: PR_REVIEW_WATCH && anyAllowed,     // false while nothing is allowed: a poll then asks GitHub nothing
+    poll: POLL,                                  // when the last poll ran and how it ended: the list below is only as fresh as that
+    rules: [...eff].map(([origin, v]) => ({ origin, state: v.state, source: v.source })).sort((a, b) => a.origin.localeCompare(b.origin)),
+    // as of the last poll, but never an origin a rule has since been written for
+    unlisted: [...UNLISTED].filter(([origin]) => ORIGINS.matchOrigin(eff, origin).rule === null)
+      .map(([origin, v]) => ({ origin, lastPr: v.pr, title: v.title, lastSeen: v.at })).sort((a, b) => a.origin.localeCompare(b.origin)),
+  };
+}
+// state 'allow' | 'deny' sets the toggle, 'unset' removes it (the config's entry, if any, applies again).
+function setReviewOrigin(origin, state) {
+  const o = ORIGINS.validOrigin(origin);
+  if (!o) return { code: 400, error: 'origin must be owner or owner/repo' };
+  if (!['allow', 'deny', 'unset'].includes(state)) return { code: 400, error: 'state must be allow, deny or unset' };
+  const t = readToggles();
+  // Never overwrite a file we cannot read: it may hold deny entries we would silently drop.
+  if (t === null) return { code: 409, error: `${REVIEW_ORIGINS_FILE} cannot be read; fix or remove it first` };
+  // keys are normalised on read, so a hand-edited "Owner-A" is the same origin: drop every spelling
+  for (const k of Object.keys(t)) if (ORIGINS.validOrigin(k) === o) delete t[k];
+  if (state !== 'unset') t[o] = state;
+  try {
+    fs.mkdirSync(WT_META, { recursive: true });
+    const tmp = `${REVIEW_ORIGINS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(t, null, 2) + '\n');
+    fs.renameSync(tmp, REVIEW_ORIGINS_FILE);
+  } catch (e) { return { code: 500, error: `could not write the review origins: ${(e && e.code) || e}` }; }
+  return { code: 200 };
+}
 // --- request guard ---------------------------------------------------------
 // There is no login here, and there should not be one. The server binds to
 // loopback and is reached through the VM's port forward, so the only caller
@@ -967,6 +1005,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { sshHost: SSH_HOST, models: MODEL_CHOICES, agentDefault: AGENT_DEFAULT });
     if (req.method === 'GET' && p === '/api/recoverable') return send(res, 200, await listRecoverable());
     if (req.method === 'POST' && p === '/api/sessions/restore') { const r = await restoreSession((await readBody(req)).sid); return send(res, r.error ? 400 : 202, r); }
+    if (req.method === 'GET' && p === '/api/review-origins') {
+      const v = reviewOriginsView();
+      return v ? send(res, 200, v) : send(res, 500, { error: `${REVIEW_ORIGINS_FILE} cannot be read` });
+    }
+    if (req.method === 'POST' && p === '/api/review-origins') {
+      const body = await readBody(req);
+      const r = setReviewOrigin(body.origin, body.state);
+      return r.error ? send(res, r.code, { error: r.error }) : send(res, 200, reviewOriginsView());
+    }
     if (req.method === 'GET' && p === '/api/digest') return send(res, 200, { enabled: DIGEST, model: DIGEST_MODEL, ...lastDigest });
     if (req.method === 'POST' && p === '/api/digest') { const d = await runDigest(); return send(res, 200, { enabled: DIGEST, ...d }); }
     if (req.method === 'GET' && p === '/api/sessions') return send(res, 200, await buildSessions());
