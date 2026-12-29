@@ -34,7 +34,8 @@ function reduce(entries) {
     lastEventTs: null, waitingSince: null, launchTs: launch.ts, claudeVersion: launch.claude_version, events: 0,
   };
   const pending = new Map();             // "<agent> <tool>" -> open permission prompts
-  let turn = 'starting';                 // the last state that was not a wait
+  let turn = 'starting';                 // the last state that was not a wait,
+  let turnReason = null;                 // with its reason
   let elicited = false;                  // an open elicitation has no prompt to count
 
   const set = (state, ts, reason = null) => {
@@ -42,7 +43,7 @@ function reduce(entries) {
     else if (BUSY.has(s.state)) s.waitingSince = ts;
     s.state = state;
     s.stateReason = reason;
-    if (!state.startsWith('waiting')) { turn = state; elicited = false; }
+    if (!state.startsWith('waiting')) { turn = state; turnReason = reason; elicited = false; }
   };
   const keyOf = e => `${e.agent_id || ''} ${e.tool_name || ''}`;
   const waitingFor = () => [...pending.keys()].some(k => !QUESTION_TOOLS.has(k.split(' ')[1])) ? 'waiting: permission' : 'waiting: question';
@@ -102,7 +103,9 @@ function reduce(entries) {
           let had = false;
           for (const key of [...pending.keys()]) if (key.startsWith(`${e.agent_id} `)) { pending.delete(key); had = true; }
           // the turn is not the subagent's to end
-          if (had) set(pending.size ? waitingFor() : elicited ? 'waiting: question' : turn, e.ts);
+          if (had && pending.size) set(waitingFor(), e.ts);
+          else if (had && elicited) set('waiting: question', e.ts);
+          else if (had) set(turn, e.ts, turnReason);
         } else if (e.event === 'Stop' || e.event === 'StopFailure') {
           pending.clear();
           set(e.event === 'Stop' ? 'finished' : 'failed', e.ts);

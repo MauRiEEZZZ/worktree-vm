@@ -95,6 +95,12 @@ test('a subagent ending does not bring back an answered question', () => {
   // an elicitation that is still open stays
   walk([...begin(), [ev('Elicitation'), 'waiting: question'], [ask('Bash', A), 'waiting: permission'], [ev('SubagentStop', A), 'waiting: question'],
     [ev('ElicitationResult'), 'working']]);
+  // and one that was answered does not come back
+  walk([...begin(), [ev('Elicitation'), 'waiting: question'], [ask('Bash', A), 'waiting: permission'],
+    [ev('ElicitationResult'), 'waiting: permission'], [ev('SubagentStop', A), 'working']]);
+  const s = walk([...begin(), [ev('Interrupt', { reason: 'permission_denied' }), 'interrupted'],
+    [ask('Bash', A), 'waiting: permission'], [ev('SubagentStop', A), 'interrupted']]);
+  assert.equal(s.stateReason, 'permission_denied');
 });
 
 test('the events that end a wait leave nothing pending', () => {
