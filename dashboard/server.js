@@ -1006,7 +1006,7 @@ async function pollReviewRequests() {
         const dd = ROUNDS.decide({ prev: e, cur: { headSha: e.headSha, requestedAt: null }, now: Date.now(), ledgerKey: k, number: Number(k.split('#')[1]), owners: [], absent: true, ...roundIO(k, rkey, live) });
         for (const ev of dd.events) console.log(`[pr-review] ${k}: ${ev}`);
         if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would settle ${k}`); continue; }
-        seen[k] = dd.entry;
+        if (dd.entry) seen[k] = dd.entry; else delete seen[k];     // null: a first review never delivered, the PR is unseen again
         if (!writeSeen(seen)) continue;
         if (dd.dropNote && noteIsFor(readRound(dd.dropNote), k)) try { fs.unlinkSync(roundNoteFile(dd.dropNote)); } catch {}
         if (dd.consumedAck && noteIsFor(readRoundAck(dd.consumedAck), k)) try { fs.unlinkSync(path.join(WT_META, dd.consumedAck + '.round-ack')); } catch {}
@@ -1015,7 +1015,7 @@ async function pollReviewRequests() {
     UNLISTED = unlisted;
     // a cut-off search is a poll that may have missed something: the panel says so
     // a poll that finished but could not check or start everything is partial, not failed: the list is fresh, with gaps
-    const gaps = [startFailed ? `${startFailed} session(s) could not be started (see the service log)` : '', lookupFailed ? `${lookupFailed} PR(s) could not be checked (gh pr view failed)` : '', truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : ''].filter(Boolean);
+    const gaps = [startFailed ? `${startFailed} session(s) could not be started (see the service log)` : '', lookupFailed ? `${lookupFailed} PR(s) could not be checked (a gh lookup failed: its head, or its review requests)` : '', truncated ? `search hit its limit of ${REVIEW_SEARCH_LIMIT}, the list may be incomplete` : ''].filter(Boolean);
     POLL = { at: Date.now(), error: gaps.length ? gaps.join('; ') : null, partial: gaps.length > 0 };
   } catch (e) { POLL = { at: Date.now(), error: String((e && e.message) || e) }; console.error('[pr-review] poll error:', (e && e.message) || e); }
 }

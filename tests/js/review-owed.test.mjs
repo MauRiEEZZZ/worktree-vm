@@ -272,13 +272,11 @@ test('rounds delivered by note are counted: a PR a dev session has gets round 2,
   let e = { headSha: A, round: 1, at: 1, skipped: 'session-exists' };           // a dev session has it, the watcher never reviewed
   const heads = [B, C, 'd'.repeat(40)];
   const rounds = [];
-  let prevHead = A;
   for (const h of heads) {
     const r = decide(base({ prev: e, cur: { headSha: h, requestedAt: null }, owners: [{ sid: 'demo--mine', state: 'live' }] }));
     rounds.push(r.entry.owed.round);
     const told = routed(r.entry, r.route, 1);
     e = decide(base({ prev: told, cur: { headSha: h, requestedAt: null }, sessionState: () => 'live', noteExists: () => false, ackedText: () => r.route.text })).entry;
-    prevHead = h;
   }
   assert.deepEqual(rounds, [1, 2, 3]);
 });
@@ -339,4 +337,53 @@ test('a PR that left the search AFTER its round was acknowledged (or its session
   const started = decide(base({ prev: e2, cur: { headSha: B, requestedAt: null }, absent: true, worktreeExists: n => n === 'review-42-r2' }));
   assert.equal(started.entry.sid, 'demo--review-42-r2');
   assert.equal(started.entry.headSha, B);
+});
+
+test('1: a session started at B, C pushed while it was created, the PR left the search: the entry goes back to B, so C is not "reviewed"', () => {
+  const r = decide(base({ prev: seen() }));
+  const e = routed(r.entry, r.route, 1_000_000);                                   // started at B
+  const grown = decide(base({ prev: e, now: 1_000_000 + 5000, cur: { headSha: C, requestedAt: null } }));
+  const gone = decide(base({ prev: grown.entry, now: 1_000_000 + 9000, cur: { headSha: C, requestedAt: null }, absent: true, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(gone.entry.headSha, B, 'B was reviewed, C was not');
+  const back = decide(base({ prev: gone.entry, now: 2_000_000, cur: { headSha: C, requestedAt: '2030-01-01T00:00:00Z' }, owners: [] }));
+  assert.equal(back.entry.owed.since, B);
+  assert.equal(back.entry.owed.moved, true, 'B..C is a diff round');
+});
+
+test('2: a first review never delivered, and an unread re-request round, are not lost when the PR leaves the search and returns', () => {
+  const first = decide(base({ prev: { headSha: A, round: 1, at: 1, skipped: 'session-exists' }, owners: [] }));
+  const gone1 = decide(base({ prev: routed(first.entry, first.route, 1), cur: { headSha: B, requestedAt: null }, absent: true }));
+  assert.equal(gone1.entry, null, 'the PR is forgotten: it is a first review again when it returns');
+  const t1 = '2030-01-01T00:00:00Z';
+  const rr = decide(base({ prev: seen({ headSha: B, requestedAt: '2029-01-01T00:00:00Z' }), cur: { headSha: B, requestedAt: t1 }, owners: live }));
+  const told = routed(rr.entry, rr.route, 1);
+  const gone2 = decide(base({ prev: told, cur: { headSha: B, requestedAt: t1 }, absent: true, sessionState: () => 'live', noteExists: () => true }));
+  assert.equal(gone2.entry.requestedAt, '2029-01-01T00:00:00Z', 'the request is open again');
+  const back = decide(base({ prev: gone2.entry, cur: { headSha: B, requestedAt: t1 }, owners: live }));
+  assert.ok(back.entry.owed, 'the same request is a round again');
+});
+
+test('3: a failed request lookup on the poll that finds the worktree does not clear a re-request that arrived while it was created', () => {
+  const r = decide(base({ prev: seen({ requestedAt: '2029-01-01T00:00:00Z' }), owners: [] }));
+  const e = routed(r.entry, r.route, 1_000_000);
+  const mid = decide(base({ prev: e, now: 1_000_000 + 5000, cur: { headSha: B, requestedAt: '2030-01-01T00:00:00Z' } }));
+  const done = decide(base({ prev: mid.entry, now: 1_000_000 + 9000, cur: { headSha: B, requestedAt: null }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.ok(done.entry.owed, 'the request the entry has seen and the session did not answer is still owed');
+});
+
+test('4: a failed lookup on the poll that starts the session does not make the same request look new afterwards', () => {
+  const r = decide(base({ prev: seen({ requestedAt: '2029-01-01T00:00:00Z' }), cur: { headSha: B, requestedAt: null }, owners: [] }));
+  const T0 = Date.parse('2029-07-01T00:00:00Z');                                  // the start is made after the request of 2029-06-01
+  const e = routed(r.entry, r.route, T0);
+  assert.equal(e.owed.start.req, null);
+  const done = decide(base({ prev: e, now: T0 + 9000, cur: { headSha: B, requestedAt: '2029-06-01T00:00:00Z' }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(done.entry.owed, undefined, 'a request older than the start is not a new round');
+});
+
+test('5: a force-push back to where the unread round started is no diff', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const back = decide(base({ prev: e, cur: { headSha: A, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, owners: live }));
+  assert.equal(back.entry.owed.moved, false);
+  assert.match(back.route.text, /no new commits/);
 });

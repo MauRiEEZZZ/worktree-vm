@@ -7,8 +7,13 @@
 // wt-rm, the dashboard's done button), so rounds were lost, restarted twice, or recorded as handled with nobody told.
 // Here the ledger entry says what is owed, durably, BEFORE anybody is told anything:
 //
-//   entry = { headSha, round, at, requestedAt?, sid?, skipped?, error?,
-//             owed?: { round, since, moved, fresh, requestedAt?, to?, noteText?, dirty?, start?: { name, at } } }
+//   entry = { headSha, round, at, requestedAt?, sid?, noted?, skipped?, error?,
+//             owed?: { round, since, moved, fresh, head, requestedAt?, priorReq?, to?, noteText?, dirty?,
+//                      start?: { name, at, sha, req } } }
+//   headSha     the newest head SEEN; owed.since is where the unread diff starts (headSha goes back to it if the round is dropped)
+//   requestedAt GitHub's time of the latest review request seen; owed.priorReq the one before this round (rolled back with it)
+//   noted       a round was delivered by a note once: the PR is no longer a first review
+//   start.sha / start.req  the head and the request time the started session answered: delivery compares what came after
 //
 // `owed` goes away only on proof of delivery:
 //   - a session for that round exists (its worktree is there), or
@@ -70,7 +75,7 @@ function decide(p) {
   if (owed && owed.start) {
     if (p.worktreeExists(owed.start.name)) {
       sid = sidOfName(p, owed.start.name); events.push(`round ${owed.round} delivered: ${owed.start.name} exists`);
-      delivered = { sha: owed.start.sha, round: owed.round, req: owed.start.req || new Date(owed.start.at).toISOString() }; owed = null;
+      delivered = { sha: owed.start.sha, round: owed.round, req: owed.start.req || new Date(owed.start.at).toISOString(), reqGuessed: !owed.start.req }; owed = null;
     }
     else if (now - owed.start.at > GRACE_MS) { events.push(`${owed.start.name} was not created within ${Math.round(GRACE_MS / 1000)}s — starting it again`); owed.start = null; }
     else events.push(`${owed.start.name} is being created — waiting`);
@@ -94,9 +99,18 @@ function decide(p) {
     delete entry.error;
     if (sid) entry.sid = sid;
     if (noted) entry.noted = true;
+    // a start that was delivered here answered the head and the request it was started at: what the entry says came after that is
+    // not settled by it (a push while it was being created), so the entry goes back to what that session saw
+    if (delivered && delivered.sha) { entry.headSha = delivered.sha; if (delivered.req && !delivered.reqGuessed) entry.requestedAt = delivered.req; }
     if (owed) {
       if (owed.to) dropNote = owed.to;
+      if (owed.fresh && !sid && !entry.noted) {
+        // a first review that was never delivered: the PR counts as unseen, so it is looked at again if it comes back
+        events.push(`no longer asking for a review — the first review (round ${owed.round}) was never delivered: the PR is forgotten`);
+        return { entry: null, route: null, dropNote, consumedAck, events };
+      }
       if (owed.since) entry.headSha = owed.since;
+      if (owed.priorReq !== undefined) { if (owed.priorReq) entry.requestedAt = owed.priorReq; else delete entry.requestedAt; }   // the request it answered is open again
       events.push(`no longer asking for a review — round ${owed.round} is dropped${owed.since ? `, the head goes back to ${String(owed.since).slice(0, 8)}` : ''}`);
       owed = null;
     }
@@ -108,12 +122,16 @@ function decide(p) {
   const moved = !!cur.headSha && cur.headSha !== prev.headSha;
   let known = prev.requestedAt ? Date.parse(prev.requestedAt) : (prev.at || 0);
   if (delivered && delivered.req) known = Date.parse(delivered.req);   // not the time an in-between poll moved the entry to
-  const reRequest = !!cur.requestedAt && Date.parse(cur.requestedAt) > known;
+  // (on the poll that finds a started session the request time may be unknown this time — a failed lookup — and the entry's
+  // own is then the newest we know, never "nothing")
+  const reqNow = delivered ? (cur.requestedAt || prev.requestedAt || null) : (cur.requestedAt || null);
+  const reRequest = !!reqNow && Date.parse(reqNow) > known;
   if (owed && (moved || reRequest)) {
     // an owed round is never replaced by a newer event: it grows (the diff base stays where the unread one started)
-    if (moved && !owed.moved) owed.moved = true;
-    if (cur.requestedAt) owed.requestedAt = cur.requestedAt;
     owed.head = cur.headSha || owed.head;
+    if (!owed.fresh && owed.since && cur.headSha) owed.moved = cur.headSha !== owed.since;   // a force-push back to where it started is no diff
+    else if (moved) owed.moved = true;
+    if (cur.requestedAt) owed.requestedAt = cur.requestedAt;
     if (owed.to) owed.dirty = true;                                // the note it holds is out of date
     events.push(`${moved ? 'new commits' : 're-request'} while round ${owed.round} is still owed — it grows, it is not replaced`);
   } else if (!owed && delivered && delivered.sha && ((cur.headSha && cur.headSha !== delivered.sha) || reRequest)) {
@@ -121,12 +139,12 @@ function decide(p) {
     // being created): it has not seen what came after, which is a round of its own from where that session started. Never from
     // prev.headSha, which is already a later head.
     const newer = !!cur.headSha && cur.headSha !== delivered.sha;
-    owed = { round: delivered.round + 1, since: delivered.sha, moved: newer, fresh: false, head: cur.headSha, requestedAt: cur.requestedAt || null };
+    owed = { round: delivered.round + 1, since: delivered.sha, moved: newer, fresh: false, head: cur.headSha, requestedAt: cur.requestedAt || null, priorReq: delivered.req && !delivered.reqGuessed ? delivered.req : (prev.requestedAt || null) };
     events.push(`the session was started at ${delivered.sha.slice(0, 8)} but ${newer ? `the head is ${cur.headSha.slice(0, 8)} now` : 'the review was requested again'} — round ${owed.round} is owed from there`);
   } else if (!owed && (moved || reRequest)) {
     const fresh = !sid && !prev.noted && !noted;                             // nobody the watcher reached has looked at this PR (a note delivered counts)
     const round = fresh ? 1 : (prev.round || 1) + 1;
-    owed = { round, since: prev.headSha || null, moved, fresh, head: cur.headSha, requestedAt: cur.requestedAt || null };
+    owed = { round, since: prev.headSha || null, moved, fresh, head: cur.headSha, requestedAt: cur.requestedAt || null, priorReq: prev.requestedAt || null };
     events.push(`${moved ? `moved ${String(prev.headSha || '').slice(0, 8)} -> ${String(cur.headSha).slice(0, 8)}` : 'review re-requested, no new commits'}, round ${round}${fresh ? ' (first review: nobody has reviewed this PR yet)' : ''}`);
   }
 
@@ -153,7 +171,7 @@ function decide(p) {
       // and record the round under the suffix actually used, so the next round's name cannot collide with it
       let r = owed.round, name = nameFor(number, r);
       while (taken(name)) { r += 1; name = nameFor(number, r); }
-      route = { kind: 'start', name, round: r, since: owed.since, moved: owed.moved, fresh: !!owed.fresh, sha: cur.headSha, req: cur.requestedAt || prev.requestedAt || null };
+      route = { kind: 'start', name, round: r, since: owed.since, moved: owed.moved, fresh: !!owed.fresh, sha: cur.headSha, req: cur.requestedAt || null };
     }
   }
   if (owed) { entry.owed = owed; entry.round = owed.round; } else delete entry.owed;
