@@ -1,4 +1,124 @@
-# Session state from Claude Code's hooks
+# A session's state, from the agent's own events
+
+For a Claude session the dashboard does not guess from the screen: Claude Code
+reports what it does through hooks, and every report is a line in a log.
+
+## Where it lives
+
+| File | What |
+|---|---|
+| `~/.wt-meta/<sid>.hooks.json` | the hooks, passed to Claude with `--settings` |
+| `~/.wt-meta/<sid>.events.jsonl` | the log, one JSON object per line |
+
+`<sid>` is the wt session id, `<repo>--<name>`.
+
+`wt-new` and `wt-resume` write the hooks file, append a `launch` line (creating
+the log when it is missing) and start Claude with `--settings`. Nothing goes into
+the worktree: a `claude` you start there by hand, or one an agent runs, loads no
+state hooks and cannot write to the log. A Codex session gets neither file.
+`wt-rm` removes both. The hook (`lib/wt/state-hook`) appends only to a log that
+exists, prints nothing and always exits 0.
+
+Sessions that were already running when this arrived have no hooks until they are
+next resumed. The dashboard needs a restart to start reading logs.
+
+## What a line contains
+
+```json
+{"v":1,"event":"launch","launch":"<id>","claude_version":"2.1.358","ts":1798537000000}
+{"v":1,"ts":1798537001000,"sid":"demo--feat-a","launch":"<id>","event":"PermissionRequest","session_id":"…","transcript_path":"…","cwd":"…","permission_mode":"default","tool_name":"Bash"}
+```
+
+`ts` is in milliseconds. Besides `v`, `ts`, `sid`, `launch` and `event` (the hook
+event's name), only these fields are recorded, when present and a string:
+`session_id`, `transcript_path`, `cwd`, `permission_mode`, `agent_id`,
+`agent_type`, `source`, `reason`, `notification_type`, `tool_name`,
+`tool_use_id`, `error` (the error type, on `StopFailure` only),
+`mcp_server_name`, `elicitation_id`, `action`. Prompts, tool inputs and results,
+and messages are never recorded. A line stays under 4096 bytes and is written
+with one `write`.
+
+A reader ignores a last line without a newline, and skips a line that is not
+valid JSON. A cursor into the log is the `launch` id of its **first** line plus a
+byte offset: another id there, or a file shorter than the offset, means the log
+was replaced. The log is not trimmed while the session exists. Claude writes its
+transcript asynchronously, so the transcript can lag behind an event.
+
+## From events to state
+
+Only the lines after the last `launch` line that carry its `launch` id count, so
+a late hook of a previous process is ignored. "Main" is a line without
+`agent_id`. A line whose `session_id` is not the current one is ignored, unless
+it is a `SessionStart`; before the first `SessionStart` the first main line names
+the current session.
+
+| Event | Condition | State after |
+|---|---|---|
+| `launch` line | | `starting` |
+| `SessionStart` | main, `source` `startup`, `resume`, `clear`, `fork` | `finished` (no turn yet); takes `session_id` and `transcript_path` |
+| `SessionStart` | main, `source` `compact` | unchanged (compaction happens mid-turn too); takes `session_id` and `transcript_path` |
+| `UserPromptSubmit` | main | `working`; nothing pending |
+| `PermissionRequest` | any agent | `waiting: permission`, or `waiting: question` for `AskUserQuestion` and `ExitPlanMode`; one more pending for this agent and tool |
+| `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` | same agent and tool as a pending prompt | one less pending; `working` when none is left |
+| `PreToolUse` | `AskUserQuestion`, `ExitPlanMode` | `waiting: question` |
+| `Elicitation` | | `waiting: question` |
+| `PostToolUse` of those two tools, `ElicitationResult` | | `working`, or still waiting while another prompt is pending |
+| `Stop` | main | `finished`; nothing pending |
+| `StopFailure` | main | `failed`; nothing pending |
+| `Interrupt` | main | `interrupted`, with `reason` as `stateReason` (`permission_denied` shows as *denied*, the others as *stopped*); nothing pending |
+| `SubagentStop`, or `Stop`/`SessionEnd` with `agent_id` | | the turn is unchanged; that agent's prompts are gone |
+| `SessionEnd` | main, `reason` `clear` or `resume` | unchanged; the next `SessionStart` continues |
+| `SessionEnd` | main, any other reason | `ended` |
+| `Notification` | | unchanged |
+
+`working` and `starting` count as working; `waitingMs` counts from the event that
+left them. "Waiting for you" is `waiting: permission`, `waiting: question`,
+`failed` and a hand-off; an idle prompt after a finished turn is not. Parking and
+hand-off keep their precedence.
+
+## Which source a session uses
+
+`/api/sessions` gives `state`, `stateReason`, `stateSource` and `lastEventTs`.
+
+- No tmux session: `stopped`, whatever the log says.
+- `stateSource: "events"`: the log has a `launch` line with at least one event
+  after it, or that line is younger than 60 seconds (`starting`).
+- `stateSource: "screen"` (state `working` or `waiting`, read from the pane) in
+  every other case: no log, an unreadable or garbage one, no event 60 seconds
+  after a launch (the hooks did not load), a Claude Code older than 2.1.335 (it
+  has no `Interrupt`), or another agent.
+
+The card's recap line and pane view still come from the screen.
+
+## Reading a state by hand
+
+```sh
+log=~/.wt-meta/<repo>--<name>.events.jsonl
+launch=$(grep '"event":"launch"' "$log" | tail -1 | sed 's/.*"launch":"\([^"]*\)".*/\1/')
+grep "\"launch\":\"$launch\"" "$log" | tail -5
+```
+
+Read the last lines against the table above.
+
+## Limits
+
+- No event marks the moment a person approves a permission: the card says
+  `waiting: permission` until the tool has finished. It shows the age of the last
+  event.
+- `PermissionRequest` carries no `tool_use_id`, so two parallel calls of one tool
+  can clear a prompt early.
+- A background subagent outlives the main turn. A prompt it opened *before* the
+  main `Stop` disappears from the card with that `Stop`.
+- A sandboxed command's network prompt sends only a `Notification`: the card
+  stays `working`.
+- A prompt that never reaches Claude (blocked by another hook, or Esc while
+  prompt hooks run) has already been logged: `working` until the next event.
+- `/fork` and moving a conversation to the background start a copy that may carry
+  the same settings; its `SessionStart` then takes over the log.
+- Because a hook matches `ExitPlanMode`, `/plan` enters plan mode instead of
+  opening its sidebar (Claude Code 2.1.346 and later, per the hooks reference).
+- If writing stops after events exist, the dashboard cannot know; the age of the
+  last event is the only sign.
 
 ## Observed on Claude Code 2.1.358
 

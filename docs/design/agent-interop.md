@@ -5,8 +5,9 @@ the others are driven by typing into a terminal. This describes making every ses
 addressable over one protocol, grouping sessions into teams with an explicit rule about
 who may address whom, and showing that grouping in the dashboard.
 
-Nothing here is started. The first step at the bottom is deliberately independent of
-every protocol choice above it.
+Of this, step 1 of the first step is built ([session state](../session-state.md)); nothing
+else is started. The first step at the bottom is deliberately independent of every protocol
+choice above it.
 
 This is a design note, not documentation of how things are: the other files in `docs/`
 describe the present. Related issues: #12 (the dashboard), #13 (the event stream), #18 and #19.
@@ -161,7 +162,7 @@ coding CLI ships A2A.
 **O12 — Claude Code exposes 33 hook events**, including `Notification` with matchers
 `permission_prompt`, `idle_prompt`, `agent_needs_input` and `agent_completed`, plus `Stop`,
 `PermissionRequest`, `SessionEnd` and `SubagentStop`. Every hook receives `session_id`,
-`cwd`, `permission_mode` and `transcript_path` on stdin.
+`cwd` and `transcript_path` on stdin; not every event carries `permission_mode`.
 
 **O13 — ACP leaves the conversation with the agent.** In the specification, `session/new` has
 the **agent** issue the session id. On `session/load` the client sends only that id and the
@@ -553,7 +554,7 @@ transcript is either the vendor's file or something the agent replays on request
 |---|---|---|
 | Handle and metadata — agent, session id, cwd, team, policy, priority | one small file per session | a few hundred bytes, read far more often than written |
 | Vendor transcript | the vendor's own file, referenced and never copied | it exists; a second copy would diverge |
-| Received events — hooks, ACP `session/update` | append-only JSONL, one file per session | one writer per file, so the `O_APPEND` atomicity limit never applies; tailable |
+| Received events — hooks, ACP `session/update` | append-only JSONL, one file per session | hooks: each call is its own process, so one `write` per line on `O_APPEND`, under 4096 bytes; tailable |
 | Mailbox | maildir, but as engine-internal state — see *Delivery is a call, not a file* | `rename(2)` gives exactly-once without a transaction; it gives nothing at all about who sent what |
 
 The event log is only needed for agents that cannot `loadSession`. For the rest the history
@@ -681,30 +682,31 @@ Two pieces, both independent of every choice above, both testable with the exist
 Install the Claude Code hooks, append one JSON line per event per session, and have the
 dashboard read that instead of `paneState` for the vendors that have hooks.
 
-**Where the hook configuration lives matters, and the obvious place is wrong.**
+**Where the hook configuration lives matters, and the obvious places are wrong.**
 The core cannot rely on user-level settings surviving: an overlay's post-provision hook may
 merge the host's `~/.claude/settings.json` over the guest's, and the one observed does so
 shallowly (O18). The day a `hooks` key appears on the host it then replaces the guest's
-wholesale and every session silently loses its event source. It belongs
-instead in the per-worktree `.claude/settings.local.json` that `_wt_seed_perms` already writes
-and git-excludes — the file the tooling owns, next to the permissions it already sets there,
-and per-session so the hook can carry the session id it belongs to. One blocker in that
-function: it returns at `perms.sh:22` without writing anything when a session has neither
-`auto` nor `deny-post` nor extra read directories, so an ordinary session would get no hooks
-at all. That early return has to go before this works.
+wholesale and every session silently loses its event source. The per-worktree
+`.claude/settings.local.json` is wrong too: Claude Code reads the local file at the main
+checkout's root, which every worktree of the repository shares, and reads the worktree's own
+only for compatibility. The hooks therefore go on the launch command: `wt-new` and
+`wt-resume` write `~/.wt-meta/<sid>.hooks.json` and start Claude with `--settings`. That is
+per launch, carries the session id, and a nested `claude` loads none of it. The early return
+in `_wt_seed_perms` stays: an ordinary session gets the hooks and no permission or trust
+changes.
 
-**Done means:** the dashboard's state for a Claude session comes from the event log in all
-three of working, waiting and idle, with no reading of the pane; `paneState` runs only for
-sessions whose agent has no hooks; a test drives a session through a permission prompt and a
-finished turn and asserts the board follows; and `server.js` has no padding or spinner regex
-left on the Claude path.
+**Done means:** the dashboard's state for a Claude session comes from the event log, with no
+reading of the pane to determine it (the recap line and the card's pane view still read it
+until #13); the spinner expression runs only for sessions without events; a test drives a
+session through a permission prompt and a finished turn and asserts the board follows. The
+padding regex for `wt-repos` output goes with step 2.
 
-**Migration.** Settings are read when a session starts, so sessions already running do not
-gain hooks and keep `paneState` until they are next resumed — which is correct rather than
-unfortunate, since that is exactly the fallback the step keeps. The 114 handles in
-`~/.wt-meta` carry over untouched: they already hold agent, model and priority, and gain
-`team` (none) and an address only when a session is next started under the engine. Nothing
-has to be rewritten or backfilled, and a session that is never resumed keeps working.
+**Migration.** The hooks are on the launch command, so sessions already running do not have
+them and keep the screen until they are next resumed — which is exactly the fallback the
+step keeps. The handles in `~/.wt-meta` carry over untouched: they already hold agent, model
+and priority, and gain `team` (none) and an address only when a session is next started
+under the engine. Nothing has to be rewritten or backfilled, and a session that is never
+resumed keeps working.
 
 ### 2. A machine contract on the read and write commands
 
