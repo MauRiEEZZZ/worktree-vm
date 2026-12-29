@@ -545,7 +545,10 @@ function readToggles() {
     const o = JSON.parse(raw); return ORIGINS.validToggles(o) ? o : null;
   } catch { return null; }
 }
-function effectiveRules() { const t = readToggles(); return t === null ? null : ORIGINS.mergeToggles(CONFIG_RULES.rules, t); }
+// An entry of PR_REVIEW_ORIGINS whose origin cannot be read may have been a deny (owner-a/x/=deny): like an unreadable
+// toggle file, it stops the watcher instead of leaving the rest in force.
+function effectiveRules() { if (CONFIG_RULES.unreadable) return null; const t = readToggles(); return t === null ? null : ORIGINS.mergeToggles(CONFIG_RULES.rules, t); }
+function rulesUnreadableWhy() { return CONFIG_RULES.unreadable ? `PR_REVIEW_ORIGINS has an entry that cannot be read (${CONFIG_RULES.problems.join('; ')})` : `${REVIEW_ORIGINS_FILE} cannot be read`; }
 // Is this repository still allowed? Asked again just before the watcher acts (the calls in
 // between take seconds): a deny clicked meanwhile wins. An unreadable toggle file is "no".
 function stillAllowed(full) { const r = effectiveRules(); return r !== null && ORIGINS.matchOrigin(r, full).allowed; }
@@ -681,7 +684,7 @@ function reviewPrompt(pr, repoFull, since, baseRef) {
 async function pollReviewRequests() {
   try {
     const rules = effectiveRules();
-    if (rules === null) { POLL = { at: Date.now(), error: `${REVIEW_ORIGINS_FILE} cannot be read` }; console.error(`[pr-review] ${REVIEW_ORIGINS_FILE} cannot be read — not polling until it can`); return; }
+    if (rules === null) { POLL = { at: Date.now(), error: rulesUnreadableWhy() }; console.error(`[pr-review] ${rulesUnreadableWhy()} — not polling until it can`); return; }
     // Nothing allowed = nothing to follow: no GitHub call. (PR_REVIEW_WATCH=0 is the real off switch.)
     if (![...rules.values()].some(r => r.state === 'allow')) { POLL = { at: Date.now(), error: null }; UNLISTED = new Map(); return; }
     const repos = await getRepos();
@@ -713,7 +716,7 @@ async function pollReviewRequests() {
       // The rules are read again for every PR: a deny clicked while this poll runs (a slow
       // search, a long list) must stop what it has not started yet.
       const rulesNow = effectiveRules();
-      if (rulesNow === null) { POLL = { at: Date.now(), error: `${REVIEW_ORIGINS_FILE} cannot be read` }; console.error(`[pr-review] ${REVIEW_ORIGINS_FILE} cannot be read — poll stopped`); return; }
+      if (rulesNow === null) { POLL = { at: Date.now(), error: rulesUnreadableWhy() }; console.error(`[pr-review] ${rulesUnreadableWhy()} — poll stopped`); return; }
       const om = ORIGINS.matchOrigin(rulesNow, full);
       if (!om.allowed) {
         console.log(`[pr-review] skip ${ledgerKey} (origin ${full}: ${om.rule ? `denied by ${om.rule}` : 'not on the list'})`);
@@ -1102,7 +1105,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/sessions/restore') { const r = await restoreSession((await readBody(req)).sid); return send(res, r.error ? 400 : 202, r); }
     if (req.method === 'GET' && p === '/api/review-origins') {
       const v = reviewOriginsView();
-      return v ? send(res, 200, v) : send(res, 500, { error: `${REVIEW_ORIGINS_FILE} cannot be read` });
+      return v ? send(res, 200, v) : send(res, 500, { error: rulesUnreadableWhy() });
     }
     if (req.method === 'POST' && p === '/api/review-origins') {
       const body = (await readBody(req)) || {};   // a body of `null` is valid JSON and not an object
@@ -1197,7 +1200,7 @@ if (PR_REVIEW_WATCH) {
   // watcher without a restart. A poll with nothing allowed makes no GitHub call.
   const eff = effectiveRules();
   const allowed = eff ? [...eff.values()].filter(r => r.state === 'allow').length : 0;
-  console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, ${!eff ? `not polling: ${REVIEW_ORIGINS_FILE} cannot be read` : allowed ? `${allowed} allowed origin(s)` : 'idle until an origin is allowed (github.review_origins, or the dashboard)'}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
+  console.log(`wt-dashboard PR-review watcher: every ${Math.round(PR_REVIEW_POLL_MS / 1000)}s, ${!eff ? `not polling: ${rulesUnreadableWhy()}` : allowed ? `${allowed} allowed origin(s)` : 'idle until an origin is allowed (github.review_origins, or the dashboard)'}${PR_REVIEW_DRYRUN ? ' (DRYRUN)' : ''}`);
   // One poll at a time: each writes back its own copy of the ledger, so a slow poll
   // (a slow GitHub) overlapping the next would undo what the later one recorded.
   let polling = false;

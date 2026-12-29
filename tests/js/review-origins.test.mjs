@@ -100,3 +100,10 @@ test('review_owner is one owner: an owner/repo there is reported and ignored, so
   assert.equal(matchOrigin(rules, 'owner-a/private').allowed, false);
   assert.equal(problems.length, 1);
 });
+
+test('an env entry whose origin cannot be read marks the rules unreadable, so the caller does not run on the rest', () => {
+  const r = parseRules('owner-a=allow,owner-a/x/=deny', '');
+  assert.equal(r.unreadable, true);
+  assert.equal(parseRules('owner-a=allow,owner-a/x=deny', '').unreadable, false);
+  assert.equal(parseRules('owner-a=allow,owner-a/x=denied', '').unreadable, false, 'an unreadable STATE is a deny, the rules stay readable');
+});

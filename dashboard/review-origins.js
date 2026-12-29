@@ -30,11 +30,12 @@ function validOrigin(s) {
 // but whose state is not is a deny (see below), never a guess in the permissive direction.
 function parseRules(envValue, reviewOwner) {
   const rules = new Map(), problems = [];
+  let unreadable = false;   // an entry whose ORIGIN cannot be read may have been a deny: the caller must not run on the rest
   for (const raw of String(envValue || '').split(',').map(x => x.trim()).filter(Boolean)) {
     const i = raw.indexOf('=');          // names cannot contain '=', so the first one splits: "owner-a/x==deny" is an unreadable state, not an unreadable origin
     const origin = validOrigin(i < 0 ? raw : raw.slice(0, i));   // "owner-a/x" alone is an entry without a state
     const state = i < 0 ? '' : raw.slice(i + 1).trim().toLowerCase();
-    if (!origin) { problems.push(`ignored review origin ${JSON.stringify(raw)}: expected owner[/repo]=allow|deny`); continue; }
+    if (!origin) { problems.push(`review origin ${JSON.stringify(raw)} cannot be read: expected owner[/repo]=allow|deny`); unreadable = true; continue; }
     // A state that cannot be read is a DENY, not a missing line: dropping "owner-a/x=denied"
     // would leave owner-a's allow covering the very repository somebody meant to exclude.
     if (!STATES.includes(state)) { problems.push(`review origin ${JSON.stringify(raw)}: state is not allow or deny, treated as deny`); rules.set(origin, 'deny'); continue; }
@@ -47,7 +48,7 @@ function parseRules(envValue, reviewOwner) {
     if (!o || o.includes('/')) problems.push(`ignored review owner ${JSON.stringify(reviewOwner)}: it is one owner, not owner/repo (use review_origins for a repository)`);
     else if (!rules.has(o)) rules.set(o, 'allow');
   }
-  return { rules, problems };
+  return { rules, problems, unreadable };
 }
 
 // The rules in force: the config's, with the toggle file's entries replacing the same
