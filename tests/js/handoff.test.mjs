@@ -68,7 +68,7 @@ test('a handed-over session says so through the API, and can be cleared', async 
     const ack = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round`, { method: 'DELETE' });
     assert.equal(ack.status, 200, 'it can be acknowledged');
     assert.equal(existsSync(note), false, 'and the note is really gone');
-    // a request without the guard\'s headers cannot acknowledge it
+    // a request from another origin cannot acknowledge it
     writeFileSync(note, 'again\n');
     const forged = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round`, { method: 'DELETE', headers: { Origin: 'http://evil.example' } });
     assert.equal(forged.status, 403, 'a cross-origin request is refused');

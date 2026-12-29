@@ -52,10 +52,14 @@ function decide(p) {
   let owed = prev.owed ? { ...prev.owed } : null;
   let sid = prev.sid;
   let dropNote = null;
+  let delivered = null;       // { sha, round }: a start that completed in this call, and the head it was started at
 
   // 1. Is what was owed delivered?
   if (owed && owed.start) {
-    if (p.worktreeExists(owed.start.name)) { sid = sidOfName(p, owed.start.name); events.push(`round ${owed.round} delivered: ${owed.start.name} exists`); owed = null; }
+    if (p.worktreeExists(owed.start.name)) {
+      sid = sidOfName(p, owed.start.name); events.push(`round ${owed.round} delivered: ${owed.start.name} exists`);
+      delivered = { sha: owed.start.sha, round: owed.round }; owed = null;
+    }
     else if (now - owed.start.at > GRACE_MS) { events.push(`${owed.start.name} was not created within ${Math.round(GRACE_MS / 1000)}s — starting it again`); owed.start = null; }
     else events.push(`${owed.start.name} is being created — waiting`);
   } else if (owed && owed.to) {
@@ -84,6 +88,13 @@ function decide(p) {
     }
   }
 
+  // A session that was started at an older head than the PR has now (a push while it was being created) has not looked at
+  // the newer commits: they are a round of their own, from where that session started.
+  if (!owed && delivered && delivered.sha && cur.headSha && cur.headSha !== delivered.sha) {
+    owed = { round: delivered.round + 1, since: delivered.sha, moved: true, fresh: false, requestedAt: cur.requestedAt || null };
+    events.push(`the session was started at ${delivered.sha.slice(0, 8)} but the head is ${cur.headSha.slice(0, 8)} now — round ${owed.round} is owed from there`);
+  }
+
   // 3. The entry, written before anything is done about it.
   const entry = { ...prev };
   delete entry.error;
@@ -97,16 +108,18 @@ function decide(p) {
   // 4. Who must be told, or what must be started.
   let route = null;
   if (owed && !owed.start && (!owed.to || owed.dirty)) {
-    const live = (p.owners || []).find(o => o.state === 'live');
+    const live = (p.owners || []).find(o => o.sid === owed.to && o.state === 'live') || (p.owners || []).find(o => o.state === 'live');
     const text = noteText(ledgerKey, owed);
-    if (live) route = { kind: 'note', sid: live.sid, text };
-    else if (!owed.fresh && p.worktreeExists(nameFor(number, owed.round))) {
-      // a session of that name is already there (an earlier attempt got as far as the worktree)
-      entry.sid = sidOfName(p, nameFor(number, owed.round)); delete entry.owed; events.push(`${nameFor(number, owed.round)} already exists — round ${owed.round} delivered`);
-    } else {
-      let name = nameFor(number, owed.round), r = owed.round;
-      if (owed.fresh) { while (p.worktreeExists(name)) { r += 1; name = nameFor(number, r); } }   // never reuse a taken name for a first review
-      route = { kind: 'start', name, round: owed.round, since: owed.since, moved: owed.moved, fresh: !!owed.fresh };
+    if (live) {
+      route = { kind: 'note', sid: live.sid, text };
+      if (owed.to && owed.to !== live.sid) dropNote = owed.to;     // told somebody else before: that note is stale now
+    }
+    else {
+      // the name of a worktree that is already there is not ours (a leftover, another session): take the next free one,
+      // and record the round under the suffix actually used, so the next round's name cannot collide with it
+      let r = owed.round, name = nameFor(number, r);
+      while (p.worktreeExists(name)) { r += 1; name = nameFor(number, r); }
+      route = { kind: 'start', name, round: r, since: owed.since, moved: owed.moved, fresh: !!owed.fresh, sha: cur.headSha };
     }
   }
   return { entry, route, dropNote, events };
@@ -118,7 +131,7 @@ function sidOfName(p, name) { return p.sidOfName ? p.sidOfName(name) : name; }
 function routed(entry, route, now) {
   const e = { ...entry, owed: { ...entry.owed } };
   if (route.kind === 'note') { e.owed.to = route.sid; e.owed.noteText = route.text; e.owed.dirty = false; delete e.owed.start; }
-  else { e.owed.start = { name: route.name, at: now }; delete e.owed.to; }
+  else { e.owed.start = { name: route.name, at: now, sha: route.sha }; delete e.owed.to; e.owed.round = route.round; e.round = route.round; }
   return e;
 }
 

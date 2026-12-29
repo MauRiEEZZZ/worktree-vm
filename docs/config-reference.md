@@ -65,6 +65,9 @@ containing `#` or `:`. A leading `~/` in path values expands to `$HOME`.
 | `review_model` | `""` | model for **watcher** review sessions (auto-started for PRs where your review is requested). Empty = account default. |
 | `copilot_reviewer` | `copilot-pull-request-reviewer[bot]` | handle `wt-pr-draft` requests a review from once the draft is open. Configurable because the handle is GitHub's to change; empty skips the request. A failed request is reported, not fatal — the PR already exists. |
 
+**Repeat rounds.** When the author pushes again, or asks for a review again without pushing, the PR is owed a further round. The watcher writes that to its ledger (`~/.wt-meta/review-seen.json`) before it tells anybody, and the round counts as done only on proof. A running, unparked session that has the PR gets a note in its own file, `~/.wt-meta/<sid>.round`, shown on its card with a *✓ read* button; acknowledging removes the file, and a session that still exists with no note counts as having read it. A recipient that is stopped, parked or removed (a note dropped by `wt-rm` is reported by it) routes the round again: a new session `review-<n>-r<round>` starts from the PR's head as GitHub serves it, and stays owed until its worktree exists (tried again after three minutes). A push or a re-request while a round is owed makes it grow; it is not replaced. A review requested again on an unchanged commit is a round of its own that reads the threads and reports, without a Codex run. An entry of `PR_REVIEW_ORIGINS` whose origin cannot be read stops the whole watcher (it may have been a deny), like a toggle file that cannot be read.
+
+
 ### `agents`
 
 | key | default | meaning |

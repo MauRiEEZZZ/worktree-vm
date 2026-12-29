@@ -284,9 +284,10 @@ async function load(){
     // work is finished and sitting still until a person does the step they may not
     // do themselves. Buried in "work in progress" they read as just another idle
     // session, which is how one PR waited 3 hours and another 16.
-    const handed = data.filter(s => !s.parked && s.handoff);
-    const waitingRev = data.filter(s => !s.parked && !s.handoff && s.waitingReview);
-    const active = data.filter(s => !s.parked && !s.handoff && !s.waitingReview);
+    // (a review round the watcher owes the session counts: it is somebody's request, and it stays owed until acknowledged)
+    const handed = data.filter(s => !s.parked && (s.handoff || s.round));
+    const waitingRev = data.filter(s => !s.parked && !s.handoff && !s.round && s.waitingReview);
+    const active = data.filter(s => !s.parked && !s.handoff && !s.round && !s.waitingReview);
     const wip = active.filter(s => s.status==='running' || s.status==='starting')
       .sort((a,b) => pRank(a.priority)-pRank(b.priority) || (b.waitingMs||0)-(a.waitingMs||0));
     const rest = active.filter(s => !wip.includes(s));
@@ -468,13 +469,13 @@ async function setModel(sid, model, sel){
 }
 async function clearHandoff(sid, btn){
   if(btn){ btn.disabled = true; }
-  try { await fetch('/api/sessions/'+encodeURIComponent(sid)+'/handoff', {method:'DELETE'}); }
+  try { const r = await fetch('/api/sessions/'+encodeURIComponent(sid)+'/handoff', {method:'DELETE'}); if(!r.ok) throw new Error('HTTP '+r.status); }
   catch { alert('clearing the handoff flag failed'); }
   finally { if(btn) btn.disabled = false; load(); }
 }
 async function ackRound(sid, btn){
   if(btn){ btn.disabled = true; }
-  try { await fetch('/api/sessions/'+encodeURIComponent(sid)+'/round', {method:'DELETE'}); }
+  try { const r = await fetch('/api/sessions/'+encodeURIComponent(sid)+'/round', {method:'DELETE'}); if(!r.ok) throw new Error('HTTP '+r.status); }
   catch { alert('acknowledging the review round failed'); }
   finally { if(btn) btn.disabled = false; load(); }
 }

@@ -114,4 +114,30 @@ mkdir -p "$T_HOME/wt/demo/review-42-r2"; rm -f "$T_HOME/wt-new.calls"
 poll; poll
 assert_eq "$(t_wt_new_calls)" "" "a second poll does not start another"
 t_gh_requests me
+
+# ---- h) a running session that merely holds the PR branch (no PR in its metadata) is told, as before ----------------
+round_one
+rm -rf "$T_HOME/wt/demo/review-42" "$T_HOME/.wt-sessions/$SID.json"
+git -C "$T_HOME/repos/demo" worktree prune
+git -C "$T_HOME/repos/demo" worktree add -q -b feat/x "$T_HOME/wt/demo/mine" "$A"
+printf '{"example-org/demo-repo#42":{"skipped":"branch-checked-out","headSha":"%s","round":1,"at":1}}\n' "$A" > "$LEDGER"
+ttmux new-session -d -s demo--mine "sleep 600"
+poll
+assert_eq "$(t_wt_new_calls)" "" "the running holder of the branch gets the round: no second session beside it"
+assert_contains "$(cat "$T_HOME/.wt-meta/demo--mine.round" 2>/dev/null)" "review round 1" "its note says so"
+ttmux kill-session -t "=demo--mine"
+git -C "$T_HOME/repos/demo" worktree remove --force "$T_HOME/wt/demo/mine"; git -C "$T_HOME/repos/demo" branch -D feat/x >/dev/null 2>&1
+
+# ---- i) a request that is already in the ledger is not a new round after a round is acknowledged ----------------
+round_one
+ttmux new-session -d -s "$SID" "sleep 600"
+poll
+t_gh_requests me "me@2099-01-01T00:00:00Z"
+poll                                           # the re-request arrives while round 2 is owed: it is recorded, round 2 grows
+rm -f "$T_HOME/.wt-meta/$SID.round"; rm -f "$T_HOME/wt-new.calls"
+poll                                           # acknowledged
+poll
+assert_eq "$(t_wt_new_calls)" "" "a re-request that arrived while a round was owed is not a second round once it is acknowledged"
+ttmux kill-session -t "=$SID" 2>/dev/null
+t_gh_requests me
 t_end

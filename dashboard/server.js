@@ -740,7 +740,7 @@ function reviewPrompt(pr, repoFull, since, baseRef, sameHead, fromRef) {
 // routine and must not start a session. A team-only re-request is therefore missed.) A new
 // request with an UNCHANGED head is a new round: the author replied in the threads and
 // asked again without pushing. GitHub's own timestamp, not the VM clock, so a ledger
-// entry never depends on the two agreeing. {at} is null when there was no request in
+// entry does not depend on the two agreeing (the entry's own time is only the fallback for one that carries no request time). {at} is null when there was no request in
 // the last 50 events; {error} when gh failed, which the caller must not read as "no".
 async function reviewRequestedAt(repoFull, number) {
   const [owner, name] = repoFull.split('/');
@@ -829,17 +829,29 @@ async function pollReviewRequests() {
       // An entry without a head is a first review that never started (the create-failed branch below), not a PR seen.
       const prev = prev0 && prev0.headSha ? prev0 : undefined;
       if (prev && live === null) { console.error(`[pr-review] ${ledgerKey}: could not list tmux sessions — repeat rounds skipped this poll`); continue; }
-      // GitHub's time of the latest review request from us: a new one on an unchanged head is a round of its own.
-      // Not asked while a round is owed (that one is the job), and not for a PR seen for the first time.
+      // GitHub's time of the latest review request from us: a new one on an unchanged head is a round of its own. Asked for
+      // every PR seen before, also while a round is owed (the entry keeps it, so a request made meanwhile is not read as new
+      // again once that round is delivered). GitHub's clock against GitHub's clock: the entry's own time is only the fallback
+      // for an entry written before it carried one. A failed lookup only blocks a PR whose head has not moved: the push does
+      // not need that answer.
       let requestedAt = null;
-      if (prev && !prev.owed) {
+      if (prev) {
         const rq = await reviewRequestedAt(pr.repository.nameWithOwner, pr.number);
-        if (rq.error) { lookupFailed++; console.error(`[pr-review] ${ledgerKey}: could not read review requests (${rq.error}) — not checked this poll`); continue; }
-        requestedAt = rq.at || null;
+        if (rq.error) {
+          lookupFailed++; console.error(`[pr-review] ${ledgerKey}: could not read review requests (${rq.error})${prev.headSha === headSha && !prev.owed ? ' — not checked this poll' : ''}`);
+          if (prev.headSha === headSha && !prev.owed) continue;
+        } else requestedAt = rq.at || null;
       }
       const sessionExists = sid => { const pp = splitSid(sid); return !!pp && (fs.existsSync(path.join(WT_TREES, pp.key, pp.name)) || !!readMeta(sid)); };
       const sessionState = sid => (live || {})[sid] ? 'live' : sessionExists(sid) ? 'stopped' : 'gone';
       const owners = (existing.get(ledgerKey) || []).filter(sessionExists).map(sid => ({ sid, state: sessionState(sid) }));
+      // A session made with `wt-new --branch <PR branch>` has no PR in its metadata but holds the branch (and the context):
+      // when it is running it is told too, as before.
+      if (prev) {
+        const holderDir = await worktreeForBranch(key, headRef);
+        const hsid = holderDir ? sidOfWorktree(holderDir) : null;
+        if (hsid && !owners.some(o => o.sid === hsid) && sessionState(hsid) !== 'gone') owners.push({ sid: hsid, state: sessionState(hsid) });
+      }
       const d = ROUNDS.decide({
         prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, sessionState,
         noteExists: sid => fs.existsSync(roundNoteFile(sid)),
@@ -850,13 +862,15 @@ async function pollReviewRequests() {
 
       // ---- a PR seen before: what is owed is written to the ledger FIRST, then it is delivered ----
       if (!d.first) {
-        if (d.dropNote) try { fs.unlinkSync(roundNoteFile(d.dropNote)); } catch {}   // its recipient is not live: do not leave a stale note
         // checked BEFORE the ledger is written: a round that was only suppressed must still be owed once allowed again
         if (d.entry !== prev) {
           if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
           seen[ledgerKey] = d.entry;
           if (!writeSeen(seen)) { console.error(`[pr-review] ${ledgerKey}: could not write the ledger — nothing done`); continue; }
         }
+        // only now, with the ledger saved: a note that is removed first and then not rerouted (a denied origin, a failed write,
+        // a crash) would read as "acknowledged" on the next poll
+        if (d.dropNote) try { fs.unlinkSync(roundNoteFile(d.dropNote)); } catch {}
         const route = d.route;
         if (!route) continue;
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not delivered`); continue; }
@@ -884,11 +898,15 @@ async function pollReviewRequests() {
       }
 
       // ---- a PR seen for the first time: round one the ordinary way ----
+      // GitHub's time of the request this first look answers, so a re-request after it is recognised by GitHub's clock (the
+      // entry's own time is only the fallback when the lookup fails)
+      const firstRq = (await reviewRequestedAt(pr.repository.nameWithOwner, pr.number)).at || null;
+      const rqField = firstRq ? { requestedAt: firstRq } : {};
       // Dedup: a PR you already have a session for (a dev session) is not reviewed; if it moves later the round is owed
       // (above) and goes to that session while it runs.
       if ((existing.get(ledgerKey) || []).length) {
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
-        seen[ledgerKey] = { skipped: 'session-exists', headSha, round: 1, at: Date.now() }; writeSeen(seen);
+        seen[ledgerKey] = { skipped: 'session-exists', headSha, round: 1, at: Date.now(), ...rqField }; writeSeen(seen);
         console.log(`[pr-review] skip ${ledgerKey} (session already exists)`);
         continue;
       }
@@ -896,7 +914,7 @@ async function pollReviewRequests() {
       const holder = await worktreeForBranch(key, headRef);
       if (holder) {
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
-        seen[ledgerKey] = { skipped: 'branch-checked-out', headSha, round: 1, at: Date.now() }; writeSeen(seen);
+        seen[ledgerKey] = { skipped: 'branch-checked-out', headSha, round: 1, at: Date.now(), ...rqField }; writeSeen(seen);
         console.log(`[pr-review] skip ${ledgerKey} (branch ${headRef} already checked out in ${holder})`);
         continue;
       }
@@ -907,7 +925,7 @@ async function pollReviewRequests() {
       const name = `review-${pr.number}`;
       if (fs.existsSync(path.join(WT_TREES, key, name))) {
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
-        seen[ledgerKey] = { sid: sidOf(key, name), headSha, round: 1, at: Date.now() }; writeSeen(seen); continue;
+        seen[ledgerKey] = { sid: sidOf(key, name), headSha, round: 1, at: Date.now(), ...rqField }; writeSeen(seen); continue;
       }
       if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, name)} for ${ledgerKey} — "${pr.title}"`); continue; }
       // (createSession asks again itself, right before it spawns; this earlier check only saves its lookups)
@@ -916,7 +934,7 @@ async function pollReviewRequests() {
       // so an empty key never lets a watcher review inherit the dev default_model.
       const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], null, baseRef) }, () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number, headRef });
       if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
-      if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round: 1, at: Date.now() }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round 1)`); }
+      if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round: 1, at: Date.now(), ...rqField }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round 1)`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at this commit" and the first
       // review would be lost until the author pushed again — a transient gh failure silently costing a review.
       else { seen[ledgerKey] = { ...(prev0 || {}), error: r && r.error, at: Date.now() }; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }

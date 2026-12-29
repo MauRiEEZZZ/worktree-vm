@@ -140,11 +140,61 @@ test('a PR the watcher never reviewed is a first review, never a repeat, and nev
   assert.equal(r.route.fresh, true);
 });
 
-test('a worktree of the owed name that is already there means an earlier attempt got that far: delivered, nothing started', () => {
+test('a worktree of the owed name that is already there is not ours: the next free name is used and the round recorded under it', () => {
   const r = decide(base({ prev: seen(), worktreeExists: n => n === 'review-42-r2' }));
-  assert.equal(r.route, null);
-  assert.equal(r.entry.owed, undefined);
-  assert.equal(r.entry.sid, 'demo--review-42-r2');
+  assert.equal(r.route.kind, 'start');
+  assert.equal(r.route.name, 'review-42-r3');
+  assert.equal(r.route.round, 3);
+  const e = routed(r.entry, r.route, 1);
+  assert.equal(e.round, 3, 'the ledger says round 3: the next round is r4, never a name that collides');
+  assert.equal(e.owed.round, 3);
+});
+
+test('a first review that had to take review-42-r2 makes the next round r3, not r2', () => {
+  const prev = { headSha: A, round: 1, at: 1, skipped: 'session-exists' };
+  const r = decide(base({ prev, owners: [], worktreeExists: n => n === 'review-42' }));
+  const e = routed(r.entry, r.route, 1);                                  // started as review-42-r2, recorded as round 2
+  const d = decide(base({ prev: e, now: 2_000_000, worktreeExists: n => n === 'review-42' || n === 'review-42-r2' }));
+  assert.equal(d.entry.sid, 'demo--review-42-r2');
+  const next = decide(base({ prev: d.entry, now: 3_000_000, cur: { headSha: C, requestedAt: null }, worktreeExists: n => n === 'review-42' || n === 'review-42-r2' }));
+  assert.equal(next.route.name, 'review-42-r3', 'the second push starts a session; it is not taken as already delivered');
+});
+
+test('a push while the new session is still being created: the session started at B has not seen C, so C is a round of its own', () => {
+  const r = decide(base({ prev: seen() }));
+  const e = routed(r.entry, r.route, 1_000_000);
+  assert.equal(e.owed.start.sha, B);
+  const grown = decide(base({ prev: e, now: 1_000_000 + 5000, cur: { headSha: C, requestedAt: null } }));
+  assert.equal(grown.route, null, 'still waiting for the worktree');
+  const done = decide(base({ prev: grown.entry, now: 1_000_000 + 9000, cur: { headSha: C, requestedAt: null }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(done.entry.sid, 'demo--review-42-r2');
+  assert.equal(done.entry.owed.round, 3, 'round 3 is owed');
+  assert.equal(done.entry.owed.since, B, 'from where the started session began');
+  assert.equal(done.route.kind, 'start');
+});
+
+test('an owed round that grows is told to the same live recipient; a different live recipient replaces the old note', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const other = [{ sid: 'demo--feat-y', state: 'live' }, ...live];
+  const same = decide(base({ prev: e, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, owners: other }));
+  assert.equal(same.route.sid, 'demo--review-42', 'the recipient that already has the note keeps it');
+  assert.equal(same.dropNote ?? null, null);
+  const moved = decide(base({ prev: e, cur: { headSha: C, requestedAt: null }, sessionState: s => s === 'demo--review-42' ? 'live' : 'live', noteExists: () => true, owners: [{ sid: 'demo--feat-y', state: 'live' }] }));
+  assert.equal(moved.route.sid, 'demo--feat-y');
+  assert.equal(moved.dropNote, 'demo--review-42', 'and the note left behind is dropped');
+});
+
+test('a re-request that arrives while a round is owed is recorded, so the acknowledging poll does not start another round for it', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const t1 = '2030-01-01T00:00:00Z';
+  const grown = decide(base({ prev: e, cur: { headSha: B, requestedAt: t1 }, sessionState: () => 'live', noteExists: () => true, owners: live }));
+  assert.equal(grown.entry.requestedAt, t1);
+  const acked = decide(base({ prev: grown.entry, cur: { headSha: B, requestedAt: t1 }, sessionState: () => 'live', noteExists: () => false }));
+  assert.equal(acked.entry.owed, undefined);
+  const after = decide(base({ prev: acked.entry, cur: { headSha: B, requestedAt: t1 } }));
+  assert.equal(after.route, null, 'the same request is not a new round');
 });
 
 test('a failed start keeps the round owed: the entry has the new head AND owed, the next poll tries again', () => {
