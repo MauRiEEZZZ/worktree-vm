@@ -118,6 +118,14 @@ Read the last lines against the table above.
   background agent's prompt can so disappear from the card (`finished` or
   `working`) while it still waits for a person, for example when another
   background agent finishes and starts a new main turn.
+- A question is tracked by its `PermissionRequest`, which follows its
+  `PreToolUse` at once (observed in the default and auto permission modes). An
+  event of another agent landing between the two can hide or keep the question.
+- A launch waits at most 30 seconds for another launch of the same session. An
+  `agent-launch` overlay hook slower than that can leave the log on the launch
+  that did not start: the card then reads the screen until the next resume.
+- If `claude --version` fails at a launch, the hooks still write but the card
+  reads the screen.
 - A sandboxed command's network prompt sends only a `Notification`: the card
   stays `working`.
 - A prompt that never reaches Claude (blocked by another hook, or Esc while
