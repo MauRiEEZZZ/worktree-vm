@@ -152,9 +152,9 @@ const SESSION_COLORS = [
   {name:'pink',   bg:'#2b1e27', bd:'#d072a8'}, {name:'cyan',   bg:'#1e2a2a', bd:'#4ec9c9'},
 ];
 function sessionColor(id){ let h=0; for(let i=0;i<id.length;i++) h=(h*31 + id.charCodeAt(i))>>>0; return SESSION_COLORS[h % SESSION_COLORS.length]; }
-// Only the factual signal remains: a running session is either working (hard
-// evidence: spinner / command on the prompt) or waiting — the old needs-you/
-// done phrase guesses were removed; the LLM digest reads the pane instead.
+// The badge shows what the server says (docs/session-state.md): a state from the
+// session's hook events, or working/waiting read off its screen. The source is
+// shown with it: a screen reading is a guess, and an event is only as new as its age.
 
 // EFFECTIVE model per card, never the word "default": either the recorded
 // per-session model, or — when no override is recorded — an honest "account
@@ -174,6 +174,15 @@ function modelCtl(s){
   return `<select data-model="${esc(s.id)}" data-cur="${esc(cur)}" class="pill${cur?'':' model-unknown'}" title="${esc(title)}">${opts.join('')}</select>`;
 }
 function fmtWait(ms){ if(!ms) return ''; const m=Math.round(ms/60000); if(m<60) return `waiting ${m}m`; const h=Math.floor(m/60); return `waiting ${h}h${String(m%60).padStart(2,'0')}`; }
+function stateBadge(s){
+  const label = s.state==='interrupted' ? (s.stateReason==='permission_denied' ? 'denied' : 'stopped') : (s.state || (s.working?'working':'waiting'));
+  const age = ms => ms<60000 ? `${Math.max(0,Math.floor(ms/1000))}s` : ms<3600000 ? `${Math.floor(ms/60000)}m` : `${Math.floor(ms/3600000)}h`;
+  const events = s.stateSource==='events';
+  const source = events ? `events${s.lastEventTs ? ` · ${age(Date.now()-s.lastEventTs)} ago` : ''}` : 'screen';
+  const title = events ? "from the agent's hook events" : 'read off the screen: working = spinner or a running command on the prompt';
+  return `<span class="att ${s.working?'att-work':'att-idle'}" title="${title}">${esc(label)}${s.attached?' · you are here':''}</span>`
+    + `<span class="muted src" style="font-size:11px" title="where this state comes from, and the age of the last event">${source}</span>`;
+}
 function prioSelect(s){ return `<select data-prio="${esc(s.id)}" class="prio prio-${esc(s.priority||'p2')}" title="priority (adjust whenever you like)">`
   + ['p1','p2','p3'].map(p=>`<option value="${p}"${(s.priority||'p2')===p?' selected':''}>${p.toUpperCase()}</option>`).join('') + `</select>`; }
 function card(s){
@@ -194,7 +203,7 @@ function card(s){
       ${prioSelect(s)}
       <span class="repo" title="${esc(s.repoFull||'')}">${esc(s.repo)}</span>
       <span class="name">${esc(s.name)}</span>
-      ${s.status==='running' ? `<span class="att ${attCls}" title="working = spinner or a running command on the prompt">${s.working?'working':'waiting'}${s.attached?' · you are here':''}</span>` : ''}
+      ${s.status==='running' ? stateBadge(s) : ''}
       ${s.status==='running' && !s.working && s.waitingMs ? `<span class="muted" style="font-size:12px">${fmtWait(s.waitingMs)}</span>` : ''}
       <span class="pill agent-${esc(s.agent||'claude')}" title="AI agent of this session">${esc(s.agent||'claude')}</span>
       ${modelCtl(s)}
