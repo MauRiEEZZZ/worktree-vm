@@ -112,7 +112,7 @@ wt_review_origins_scan() {
         if (ind == 0 && ci > 0 && unq(key) ~ /\//) { bad("unsupported line [" raw "]: an owner/repo as a setting name; it belongs under github: review_origins"); next }
         if (wasSeen && raw ~ /^(---|\.\.\.)[ \t]*$/) { bad("unsupported line [" raw "]: several YAML documents; review_origins is read from the first only"); next }
       }
-      if (ci == 0 && isro(body)) { bad("unsupported line [" raw "]: review_origins needs its colon"); next }
+      if (ci == 0 && !listitem && isro(body)) { bad("unsupported line [" raw "]: review_origins needs its colon"); next }
       if (inb && listitem && ind <= 2) { bad("unsupported line [" raw "]: a list is not a map; write one owner[/repo]: allow|deny per line, 4 spaces under review_origins"); next }
       if (!inb) next
       if (ind <= 2) { inb = 0; next }                                  # a sibling key ends the block

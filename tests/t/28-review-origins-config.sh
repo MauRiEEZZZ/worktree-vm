@@ -341,6 +341,11 @@ printf 'github:\n  review_owner: owner-a\n  owner-a/x: deny\n' > "$T_HOME/.confi
 touch -d '1 minute ago' "$T_HOME/.config/wt/env.sh" 2>/dev/null || :
 LOADER_ERR="$(WT_ROOT_DIR="$T_REPO" WT_CONFIG_DIR="$T_HOME/.config/wt" bash -c '. "$WT_ROOT_DIR/lib/wt/config.sh"' 2>&1 >/dev/null)"
 assert_contains "$LOADER_ERR" "generate-env:" "lib/wt/config.sh shows the generator's refusal instead of swallowing it"
+assert_eq "$(refused 'dashboard:
+  model_choices:
+    - review-origin-model
+github:
+  review_owner: owner-a')" "accepted" "a list item elsewhere whose text looks like the key is a value, not a key"
 # the shipped example starts with the watcher off
 . "$T_REPO/lib/config/parse-yaml.sh"
 FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"

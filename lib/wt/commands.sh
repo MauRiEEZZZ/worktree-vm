@@ -70,7 +70,8 @@ wt-new() {
     git -C "$repo" worktree add "$dir" "$branch" || return 1
   else
     if [ -n "$fromref" ]; then
-      git -C "$repo" fetch --quiet origin "${fromref#origin/}" 2>/dev/null || true
+      case "$fromref" in -*) echo "wt-new: refusing a --from that starts with '-': $fromref"; return 1;; esac
+      git -C "$repo" fetch --quiet origin -- "${fromref#origin/}" 2>/dev/null || true
     fi
     git -C "$repo" worktree add "$dir" -b "$branch" "${fromref:-origin/$base}" || return 1
   fi

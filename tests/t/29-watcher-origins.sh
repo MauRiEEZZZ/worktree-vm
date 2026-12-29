@@ -104,4 +104,16 @@ assert_eq "$(t_wt_new_calls)" "" "a branch name starting with - starts nothing"
 assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" '"headSha"' "and the ledger does not say the commit was handled (wt-new would refuse it, detached and unseen)"
 assert_contains "$(cat "$T_DASH_LOG")" "create failed for owner-a/y#1" "the failure is logged for the next poll to retry"
 t_gh_pr 1 feat/a "$S"
+
+# ---- the base branch goes into a command the reviewer is told to run: quoted, never dropped -------------
+t_gh_pr 1 feat/a "$S" 'release/1.0+hotfix'
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+TASK="$(t_wt_new_calls | grep -o -- '--task-b64 [A-Za-z0-9+/=]*' | tail -1 | cut -d' ' -f2 | base64 -d)"
+assert_contains "$TASK" "--base 'origin/release/1.0+hotfix'" "a valid base branch with a character the shell reads is quoted, not left out"
+t_gh_pr 1 feat/a "$S" 'main;$(touch x)'
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
+TASK="$(t_wt_new_calls | grep -o -- '--task-b64 [A-Za-z0-9+/=]*' | tail -1 | cut -d' ' -f2 | base64 -d)"
+assert_contains "$TASK" "--base 'origin/main;\$(touch x)'" "and one with shell syntax in it is a single quoted word"
 t_end

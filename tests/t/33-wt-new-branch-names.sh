@@ -19,6 +19,9 @@ OUT="$(run_wt "wt-new demo bad --branch '--upload-pack=touch $T_HOME/PWNED'" 2>&
 assert_contains "$OUT" "refusing a branch name that starts with '-'" "a branch name that is a git option is refused"
 assert_no_path "$T_HOME/PWNED" "and nothing it names ran"
 assert_no_path "$T_HOME/wt/demo/bad" "and no worktree was made"
+OUT="$(run_wt "wt-new demo bad2 --from '--upload-pack=touch $T_HOME/PWNED'" 2>&1)"
+assert_contains "$OUT" "refusing a --from that starts with '-'" "so is a --from that is a git option"
+assert_no_path "$T_HOME/PWNED" "and nothing it names ran"
 OUT="$(run_wt "wt-new demo ok --branch feat/ok" 2>&1)"
 assert_contains "$OUT" "worktree:" "an ordinary PR branch still works"
 t_end

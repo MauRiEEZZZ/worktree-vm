@@ -114,7 +114,7 @@ function bashi(command) { return run('bash', ['-ic', command], { killSignal: 'SI
 // who can get a review requested on a PR chooses, ran as a command in the VM.
 function spawnWt(fn, args) { spawn('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], { detached: true, stdio: 'ignore' }).unref(); }
 // The same, waiting for the answer (the interactive shell is still what loads the wt-* functions).
-function bashiArgs(fn, args) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], { killSignal: 'SIGKILL' }); }
+function bashiArgs(fn, args, opts = { killSignal: 'SIGKILL' }) { return run('bash', ['-ic', `${fn} "$@"`, 'bash', ...args.map(String)], opts); }
 function gh(args) { return run('gh', args); }
 function slugify(s) {
   return (s || '').toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '')
@@ -590,6 +590,8 @@ function existingReviewsLines(number, repoFull) {
     `In the review body, give the count: N new inline findings, M already raised by others.`,
   ];
 }
+// A word for a shell command line: left alone when it is made of safe characters, else single-quoted.
+const shq = w => /^[A-Za-z0-9._\/-]+$/.test(w) ? w : `'${String(w).replace(/'/g, `'\\''`)}'`;
 function reviewPrompt(pr, repoFull, since, baseRef) {
   return [
     `You have been asked to review GitHub pull request #${pr.number} in ${repoFull}: "${pr.title}".`,
@@ -617,7 +619,7 @@ function reviewPrompt(pr, repoFull, since, baseRef) {
     // lib/wt/codex-review.sh drops stray arguments, falls back to the repo's real
     // default branch when the base is missing, and says on its first line whether
     // Codex ran — so a run that failed cannot be reported as a clean one.
-    `Also get an INDEPENDENT second opinion from Codex on the same diff. Run EXACTLY this command, with nothing appended to it: bash ${CODEX_REVIEW}${baseRef && /^[A-Za-z0-9._\/-]+$/.test(baseRef) ? ` --base origin/${baseRef}` : ''}${PR_REVIEW_CODEX_MODEL ? ` --model ${PR_REVIEW_CODEX_MODEL}` : ''}  Its first line tells you whether Codex ran (CODEX SECOND OPINION: ran / NOTHING TO REVIEW / DID NOT RUN); only 'ran' is a Codex opinion. On DID NOT RUN, say so in your report rather than silently reviewing alone, and never write that Codex found nothing. The helper wraps the first-class 'codex review' subcommand; do NOT look for codex MCP tools (codex no longer serves MCP) and do not fall back to 'codex exec'.`,
+    `Also get an INDEPENDENT second opinion from Codex on the same diff. Run EXACTLY this command, with nothing appended to it: bash ${CODEX_REVIEW}${baseRef ? ` --base ${shq('origin/' + baseRef)}` : ''}${PR_REVIEW_CODEX_MODEL ? ` --model ${PR_REVIEW_CODEX_MODEL}` : ''}  Its first line tells you whether Codex ran (CODEX SECOND OPINION: ran / NOTHING TO REVIEW / DID NOT RUN); only 'ran' is a Codex opinion. On DID NOT RUN, say so in your report rather than silently reviewing alone, and never write that Codex found nothing. The helper wraps the first-class 'codex review' subcommand; do NOT look for codex MCP tools (codex no longer serves MCP) and do not fall back to 'codex exec'.`,
     // A configured slug can go stale between codex releases. Through the helper a refused
     // model is no longer a codex usage error the reviewer reads raw: it arrives as
     // "DID NOT RUN: codex review exited N" with codex's stderr underneath. Tell the
@@ -801,7 +803,7 @@ async function runDigest() {
 async function removeSession(sid, force) {
   const parts = splitSid(sid);
   if (!parts) return { error: 'invalid session id' };
-  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])]);
+  const { err, errOut } = await bashiArgs('wt-rm', [parts.key, parts.name, ...(force ? ['-f'] : [])], { timeout: 10 * 60 * 1000 });   // a long delete must be allowed to finish: killing it halfway leaves a worktree without its session, or the reverse
   // strip the interactive-bash-without-tty noise so only the real git message shows
   const clean = (errOut || '').split('\n')
     .filter(l => !/terminal process group|no job control/i.test(l)).join('\n').trim();
