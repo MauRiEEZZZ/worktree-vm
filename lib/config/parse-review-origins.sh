@@ -38,7 +38,7 @@ wt_review_origins_scan() {
     function isro_in(v) { v = tolower(v); gsub(/-/, "_", v); return v ~ /review_origin/ }    # an inline value that carries the key
     function norm(k) { k = unq(k); sub(/^- +/, "", k); k = tolower(unq(k)); gsub(/[-_ ]/, "", k); return k }
     function known(k) { k = unq(k); return k == "review_owner" || k == "review_origins" || k == "review_model" || k == "review_codex_model" || k == "copilot_reviewer" }
-    function nearmiss(k,  n) { n = norm(k); return !known(k) && (n ~ /origin/ || n ~ /orgin/ || n ~ /^reviewor/) }
+    function nearmiss(k,  n) { n = norm(k); return !known(k) && (n ~ /origins?$/ || n ~ /orgins?$/ || n ~ /^reviewor/) }
     function bad(msg) { print "E\t" msg }
     function parse(raw,    line) {            # sets ind, ws, body, key, val, listitem; 0 for a blank/comment line
       line = raw; sub(/\r$/, "", line); line = strip(line)

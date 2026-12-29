@@ -501,6 +501,10 @@ function readToggles() {
   let raw;
   try { raw = fs.readFileSync(REVIEW_ORIGINS_FILE, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? {} : null; }
   // an entry that cannot be read makes the whole file unreadable (see validToggles)
+  // JSON.parse keeps only the last of two equal keys, so a hand-edited {"o/x":"deny","o/x":"allow"} would lose
+  // its deny without a word: a file with a repeated key (any case) is unreadable as a whole.
+  const keys = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"\s*:/g)].map(m => m[1].toLowerCase());
+  if (new Set(keys).size !== keys.length) return null;
   try { const o = JSON.parse(raw); return ORIGINS.validToggles(o) ? o : null; } catch { return null; }
 }
 function effectiveRules() { const t = readToggles(); return t === null ? null : ORIGINS.mergeToggles(CONFIG_RULES.rules, t); }
@@ -643,6 +647,9 @@ async function pollReviewRequests() {
     // Nothing allowed = nothing to follow: no GitHub call. (PR_REVIEW_WATCH=0 is the real off switch.)
     if (![...rules.values()].some(r => r.state === 'allow')) { POLL = { at: Date.now(), error: null }; UNLISTED = new Map(); return; }
     const repos = await getRepos();
+    // An empty registry is wt-repos failing or hanging (or nothing registered): every allowed PR would be
+    // skipped as "not in the wt registry" and the poll would look like a success. Say so instead.
+    if (!Object.keys(repos).length) { POLL = { at: Date.now(), error: 'the repository registry (wt-repos) is empty or could not be read' }; console.error('[pr-review] the repository registry (wt-repos) is empty or could not be read — poll stopped'); return; }
     const byFull = {};                                   // owner/x -> registry key
     for (const k of Object.keys(repos)) byFull[repos[k].toLowerCase()] = k;
     // ALL the review requests addressed to the user, then filtered by origin below: the

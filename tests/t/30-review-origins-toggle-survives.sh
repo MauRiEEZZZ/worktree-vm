@@ -70,6 +70,8 @@ echo '{broken' > "$TOGGLES"
 assert_eq "$(post "${JSON[@]}" -d '{"origin":"owner-b","state":"allow"}')" "409" "an unreadable toggle file is never overwritten"
 assert_eq "$(api "http://127.0.0.1:$T_DASH_PORT/api/review-origins")" "500" "and the list says so instead of showing an empty one"
 # an entry that cannot be read is no reason to follow the rest: a misspelt deny must not become an allow
+echo '{"owner-a/y":"deny","owner-a/y":"allow"}' > "$TOGGLES"
+assert_eq "$(api "http://127.0.0.1:$T_DASH_PORT/api/review-origins")" "500" "a repeated key (the last one would win and the deny be lost) makes the file unreadable"
 echo '{"owner-a/x":"Deny"}' > "$TOGGLES"
 assert_eq "$(api "http://127.0.0.1:$T_DASH_PORT/api/review-origins")" "500" "a file with a misspelt state is unreadable as a whole, not half applied"
 assert_eq "$(post "${JSON[@]}" -d '{"origin":"owner-b","state":"allow"}')" "409" "and is not overwritten either"

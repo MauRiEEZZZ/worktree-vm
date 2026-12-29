@@ -116,4 +116,13 @@ fresh
 PR_REVIEW_ORIGINS="owner-a=allow" t_dash_poll
 TASK="$(t_wt_new_calls | grep -o -- '--task-b64 [A-Za-z0-9+/=]*' | tail -1 | cut -d' ' -f2 | base64 -d)"
 assert_contains "$TASK" "--base 'origin/main;\$(touch x)'" "and one with shell syntax in it is a single quoted word"
+
+# ---- the repository registry cannot be read: the poll says so, it does not look like a success -----------------
+t_dash_home                 # wt-repos prints nothing
+fresh
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+t_dash_wait_poll
+curl -s "http://127.0.0.1:$T_DASH_PORT/api/review-origins" > "$T_TMP/body"
+t_dash_stop
+assert_contains "$(cat "$T_TMP/body")" 'the repository registry (wt-repos) is empty or could not be read' "an empty registry is the poll status, not a clean poll"
 t_end
