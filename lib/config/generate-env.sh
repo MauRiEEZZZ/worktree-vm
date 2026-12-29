@@ -39,6 +39,7 @@ SECRETS_SRC=""
 SESSIONS_DIR="$HOME/.wt-sessions"
 HOOKS_DIR="$HOME/.config/wt/hooks"
 STACKS=""
+REVIEW_ORIGINS=""
 DOTNET_VERSION=""
 DAPR_VERSION=""
 PLAYWRIGHT_BROWSERS=""
@@ -55,6 +56,37 @@ if [ -f "$CONFIG_FILE" ]; then
       clone_paths.*)          CLONE_PATHS["${key#clone_paths.}"]="$(expand_home "$val")" ;;
       default_base_branch)    DEFAULT_BASE_BRANCH="$val" ;;
       github.review_owner)    REVIEW_OWNER="$val" ;;
+      github.\"review_origins\"*|github.\'review_origins\'*)
+        echo "generate-env: write the review_origins key without quotes" >&2; exit 1 ;;
+      github.review_origins)
+        # A one-line map ("{owner-a/x: deny}") is outside the supported YAML subset and the
+        # flattener hands it over as one unreadable value. Ignoring it would drop every deny in
+        # it and leave a broader allow in force, so it is an error, not a warning.
+        case "$val" in
+          ''|'{}'|'#'*) ;;
+          *) echo "generate-env: github.review_origins must be a block map (one 'owner: allow|deny' per line), not '${val}'" >&2; exit 1 ;;
+        esac ;;
+      github.review_origins.*)
+        # <origin>: allow|deny. The origin is the rest of the path, so a '/' or '.'
+        # in a repository name survives the flattening.
+        _o="${key#github.review_origins.}"
+        _o="${_o#[\"\']}"; _o="${_o%[\"\']}"      # the flattener keeps the quotes of a quoted key
+        # a bare number is the index of a list item ("- owner-a/x: deny", "[owner-a/x]")
+        if printf '%s' "$_o" | grep -Eq '^[0-9]+$'; then
+          echo "generate-env: github.review_origins is a list; write one 'owner[/repo]: allow|deny' per line" >&2; exit 1
+        fi
+        # an origin that cannot be read as owner or owner/repo (a URL, a trailing slash) would be
+        # dropped by the dashboard, and with it its deny: refuse the config instead
+        if ! printf '%s' "$_o" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9._-]+)?$'; then
+          echo "generate-env: github.review_origins.${_o}: not an owner or owner/repo" >&2; exit 1
+        fi
+        _s="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+        case "$_s" in
+          allow|deny) REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=${_s}" ;;
+          # unreadable = deny: dropping it would leave a broader allow covering what was meant to be excluded
+          *) REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=deny"
+             echo "generate-env: github.review_origins.${_o}: '${val}' is not allow or deny, treated as deny" >&2 ;;
+        esac ;;
       agents.review_model)    REVIEW_MODEL="$val" ;;
       github.review_model)    WATCHER_MODEL="$val" ;;
       github.review_codex_model) WATCHER_CODEX_MODEL="$val" ;;
@@ -81,6 +113,39 @@ if [ -f "$CONFIG_FILE" ]; then
       ports.[0-9]*)           FORWARD_PORTS="${FORWARD_PORTS:+$FORWARD_PORTS }$val" ;;
     esac
   done < <(wt_yaml_flatten "$CONFIG_FILE")
+  # An origin written with no value ("owner-a/y:") opens an empty map for the flattener and
+  # vanishes. It was meant as an entry, so it counts as a deny, like any value that is not
+  # allow or deny: dropping it would leave a broader allow covering it.
+  # The same pass refuses what the flattener would turn into something else: a list or a
+  # nested value under an origin ("owner-a/x: [deny]", "- owner-a/x: deny") comes out as a
+  # key like owner-a/x.0 that no rule matches, which drops its deny without a word.
+  while IFS=$'\t' read -r _kind _o; do
+    case "$_kind" in
+      X) echo "generate-env: github.review_origins: unsupported line '${_o}': write one 'owner[/repo]: allow|deny' per line" >&2; exit 1 ;;
+      E) printf '%s' "$_o" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9._-]+)?$' \
+           || { echo "generate-env: github.review_origins.${_o}: not an owner or owner/repo" >&2; exit 1; }
+         REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=deny"
+         echo "generate-env: github.review_origins.${_o} has no value, treated as deny" >&2 ;;
+    esac
+  done < <(awk '
+    # Inside the block only blank lines, comments and exactly "    origin: value" are accepted;
+    # anything else is refused, because the flattener would read it as something no rule matches.
+    /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*(#.*)?$/ { inb = 1; next }
+    !inb { next }
+    /^[[:space:]]*(#.*)?$/ { next }
+    /^  - / { print "X\t" $0; next }                    # a list at the key own indent
+    /^    [^ \t]/ {
+      line = $0; sub(/^    /, "", line); i = index(line, ":")
+      if (!i || line ~ /^-/) { print "X\t" $0; next }
+      k = substr(line, 1, i - 1); v = substr(line, i + 1)
+      sub(/[[:space:]]#.*$/, "", v); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      gsub(/^["\047]|["\047]$/, "", k); gsub(/[[:space:]]+$/, "", k)
+      if (v == "") print "E\t" k
+      else if (v ~ /^[\[{]/) print "X\t" $0
+      next }
+    /^  [^ \t]/ || /^[^ \t]/ { inb = 0; next }          # a sibling key or a new top-level key: the block ended
+    { print "X\t" $0 }                                   # odd indentation, tabs, nested values
+  ' "$CONFIG_FILE")
 fi
 
 # NOTE on the model keys: there are deliberately THREE, with three different
@@ -161,10 +226,14 @@ DASH_ENV="$WT_CONFIG_DIR/dashboard.env"
   env_line WT_AGENT_DEFAULT "$AGENT_DEFAULT"
   env_line WT_DEFAULT_MODEL "$DEFAULT_MODEL"
   echo "# PR-review watcher (auto-starts a review session for PRs assigned to you)."
-  echo "# Runs only when PR_REVIEW_OWNER is non-empty AND PR_REVIEW_WATCH is not 0."
+  echo "# Follows the origins in PR_REVIEW_ORIGINS (owner[/repo]=allow|deny, comma-separated; the"
+  echo "# most specific entry wins, an origin not listed is skipped) plus PR_REVIEW_OWNER as one allow"
+  echo "# entry, plus whatever was toggled in the dashboard (~/.wt-meta/review-origins.json, which a"
+  echo "# provision leaves alone). With no entry at all it does nothing; PR_REVIEW_WATCH=0 switches it off."
   echo "# PR_REVIEW_DRYRUN=1 logs what it would do without creating sessions."
   env_line PR_REVIEW_WATCH  "1"
   env_line PR_REVIEW_OWNER  "$REVIEW_OWNER"
+  env_line PR_REVIEW_ORIGINS "$REVIEW_ORIGINS"
   env_line PR_REVIEW_MODEL  "$WATCHER_MODEL"
   env_line PR_REVIEW_CODEX_MODEL "$WATCHER_CODEX_MODEL"
   env_line DEPLOY_RE        "$DEPLOY_URL_REGEX"

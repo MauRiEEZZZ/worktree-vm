@@ -16,6 +16,6 @@ FLAT="$(wt_yaml_flatten "$CFG")"
 assert_contains "$FLAT" "default_base_branch	main" "default_base_branch parses to main"
 assert_contains "$FLAT" "sessions.meta_dir	~/.wt-sessions" "sessions.meta_dir parses to the default"
 assert_contains "$FLAT" "ide.backend	none" "ide.backend defaults to none (feature off)"
-assert_contains "$FLAT" "github.review_owner	" "review_owner defaults to empty (watcher off)"
+assert_contains "$FLAT" "github.review_owner	" "review_owner defaults to empty (nothing allowed: the watcher is idle)"
 assert_contains "$FLAT" "lima.instance	worktree-vm" "lima.instance parses"
 t_end

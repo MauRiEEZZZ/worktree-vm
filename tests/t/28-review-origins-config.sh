@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# github.review_origins (owner or owner/repo -> allow|deny) reaches the dashboard as
+# PR_REVIEW_ORIGINS; github.review_owner keeps working as the one allow entry. A value
+# that is neither allow nor deny (or is missing) is passed on as a DENY, with a warning: dropping
+# it would leave a broader allow covering what was meant to be excluded.
+. "$(dirname "$0")/../lib.sh"
+t_sandbox_home
+mkdir -p "$T_HOME/.config/wt"
+ENVF="$T_HOME/.config/wt/dashboard.env"
+gen() { printf '%s\n' "$1" > "$T_HOME/.config/wt/config.yaml"; bash "$T_REPO/lib/config/generate-env.sh" 2>&1 >/dev/null; }
+val() { sed -n "s/^$1=//p" "$ENVF" | tr -d '"'"'"; }
+
+WARN="$(gen 'github:
+  review_owner: owner-a
+  review_origins:
+    owner-a/x: deny
+    owner-b: allow
+    owner-c: maybe
+    "owner-e/x": deny
+    owner-f/y:
+    Owner-D/my.repo: ALLOW')"
+assert_eq "$(val PR_REVIEW_ORIGINS)" "owner-a/x=deny,owner-b=allow,owner-c=deny,owner-e/x=deny,Owner-D/my.repo=allow,owner-f/y=deny" "origins travel in config order, repo names with / and . intact, values lower-cased, an unreadable or missing value as deny, quotes around a key dropped"
+assert_eq "$(val PR_REVIEW_OWNER)" "owner-a" "review_owner still arrives as it did, the server counts it as one allow entry"
+assert_contains "$WARN" "github.review_origins.owner-c: 'maybe' is not allow or deny, treated as deny" "a value that is not allow or deny is a deny, with a warning"
+assert_contains "$WARN" "github.review_origins.owner-f/y has no value, treated as deny" "so is an origin with no value at all"
+
+gen 'github:
+  review_owner: owner-a' >/dev/null
+assert_eq "$(val PR_REVIEW_ORIGINS)" "" "only review_owner: no origin list, behaves as before"
+assert_eq "$(val PR_REVIEW_OWNER)" "owner-a" "and the owner is still passed"
+
+gen 'github:
+  review_model: ""' >/dev/null
+assert_eq "$(val PR_REVIEW_ORIGINS)$(val PR_REVIEW_OWNER)" "" "nothing configured: nothing for the watcher to follow"
+
+# a one-line map is outside the YAML subset: refused, because ignoring it would drop its denies
+OUT="$(gen 'github:
+  review_owner: owner-a
+  review_origins: {owner-a/x: deny}' 2>&1; echo "rc=$?")"
+assert_contains "$OUT" "review_origins must be a block map" "an inline map is an error, not a silently empty list"
+OUT="$(gen 'github:
+  review_origins:
+    owner-a: allow
+    owner-a/x/: deny' 2>&1)"
+assert_contains "$OUT" "not an owner or owner/repo" "an origin that cannot be read is refused: dropping it would drop its deny"
+for BAD in 'owner-a/x: [deny]' '- owner-a/x: deny' 'owner-a/x:
+      - deny' '  owner-a/x: deny' 'owner-a/x deny' 'owner-a/x: ["x: deny"]'; do
+  OUT="$(gen "github:
+  review_origins:
+    owner-a: allow
+    $BAD" 2>&1)"
+  assert_contains "$OUT" "generate-env: github.review_origins" "a list, a nested value or a misindented entry under an origin is refused, not read as a rule that matches nothing: $BAD"
+done
+OUT="$(gen 'github:
+  review_origins :
+    owner-a: allow
+    owner-a/x: [deny]' 2>&1)"
+assert_contains "$OUT" "unsupported line" "a space before the colon of the header changes nothing"
+OUT="$(gen 'github:
+  review_origins:
+  - owner-a/x: deny' 2>&1)"
+assert_contains "$OUT" "is a list" "a list at the key own indent is refused"
+OUT="$(gen 'github:
+  review_owner: owner-a
+  review_origins: [owner-a/x]' 2>&1)"
+assert_contains "$OUT" "is a list" "so is an inline list, which came out as an origin called 0"
+OUT="$(gen 'github:
+  "review_origins":
+    owner-a/x: deny' 2>&1)"
+assert_contains "$OUT" "without quotes" "a quoted review_origins key is refused: its denies were silently lost"
+gen 'github:
+  review_origins:  # none yet
+    owner-a: allow' >/dev/null 2>&1
+assert_eq "$?" "0" "a comment after the key is fine"
+gen 'github:
+  review_origins: {}' >/dev/null 2>&1
+assert_eq "$?" "0" "while the documented empty default {} is fine"
+
+# the shipped example starts with the watcher off
+. "$T_REPO/lib/config/parse-yaml.sh"
+FLAT="$(wt_yaml_flatten "$T_REPO/config.example.yaml")"
+assert_not_contains "$FLAT" "github.review_origins." "the example config has no active origin"
+t_end

@@ -29,9 +29,21 @@ clone_paths:
 default_base_branch: main
 
 github:
-  # Org/user whose PRs the dashboard's PR-review watcher polls for
-  # review-requests addressed to you. Empty = watcher off.
+  # Which review requests addressed to you the dashboard's PR-review watcher turns
+  # into a review session. It looks at ALL of them and filters by origin.
+  # review_owner is one origin that is allowed (an org or user): the shorthand for
+  # review_origins with a single "<owner>: allow". With no allowed origin here or
+  # in the dashboard the watcher is idle (it asks GitHub nothing); PR_REVIEW_WATCH=0
+  # turns it off.
   review_owner: ""
+  # Several origins, each owner or owner/repo, each allow or deny. The most specific
+  # entry wins; an origin that is not listed is skipped (an allow-list). The
+  # dashboard shows the origins that asked for a review and are not listed, and
+  # toggles them with a click; a click is kept under ~/.wt-meta and survives a
+  # provision. Example (leave commented out to keep the watcher idle):
+  # review_origins:
+  #   owner-a: allow
+  #   owner-a/some-repo: deny
   # Model for WATCHER review sessions (auto-started for PRs where your review
   # is requested). WHY ITS OWN KEY: that is someone ELSE's PR — you read the
   # report and decide yourself, so a missed nuance costs you no lead time.

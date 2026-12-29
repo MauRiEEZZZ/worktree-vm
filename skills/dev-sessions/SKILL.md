@@ -198,16 +198,17 @@ RUN wt-rm <repo> <name> -f   # force (discards unsaved work) — confirm first
 
 ## Automated: PR-review watcher
 
-The dashboard server runs a background watcher (only when a review owner is
-configured): every few minutes it checks `gh search prs --review-requested=@me`
-scoped to that owner and, for each PR in a configured repo, auto-starts **one**
+The dashboard server runs a background watcher (only when at least one review
+origin is allowed, see `github.review_origins` / `github.review_owner`): every few
+minutes it checks `gh search prs --review-requested=@me`, keeps the requests whose
+origin (`owner` or `owner/repo`) is allowed, and for each PR in a configured repo, auto-starts **one**
 review session `review-<n>` (`--auto --deny-post` + Remote Control). That session
 reviews the PR itself AND gets an independent second opinion from **Codex via
 `codex review`** (a first-class subcommand; Codex no longer serves MCP), consolidates both, and — per
 policy — **drafts but asks before posting** anything to GitHub. It's idempotent
-(one session per PR). Service env toggles (in the dashboard env file):
+(one session per PR). Origins can also be toggled from the dashboard's *Review origins* panel. Service env toggles (in the dashboard env file):
 `PR_REVIEW_WATCH=0` off, `PR_REVIEW_DRYRUN=1` log-only, `PR_REVIEW_POLL_MS`,
-`PR_REVIEW_OWNER`. This runs on its own; you don't start it — but if the user asks
+`PR_REVIEW_OWNER`, `PR_REVIEW_ORIGINS`. This runs on its own; you don't start it — but if the user asks
 about auto-review sessions, this is where `review-<n>` sessions come from.
 
 ## Teaching sessions project conventions
