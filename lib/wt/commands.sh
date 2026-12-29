@@ -488,6 +488,7 @@ wt-rm() {
     git -C "$repo" branch -d "$branch" 2>/dev/null
     rm -f "$WT_META/$sid.agent" "$WT_META/$sid.flags" "$WT_META/$sid.model" "$WT_META/$sid.priority" "$WT_META/$sid.idle_since" "$WT_META/$sid.parked" "$WT_META/$sid.readdirs" "$WT_META/$sid.handoff"
   fi
+  _wt_state_rm "$sid"
   # TOMBSTONE the dashboard session metadata (if any) so a CLI delete is just as
   # restorable as a dashboard delete: move $WT_SESSIONS_DIR/<sid>.json -> archive/
   # with deletedAt (preserves branch/agent/model/priority/task/source). The Claude

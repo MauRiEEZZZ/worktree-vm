@@ -37,3 +37,9 @@ _wt_state_prepare() {  # $1=sid
   rm -f "$WT_META/$1.events.jsonl" 2>/dev/null
   echo "warning: no state hooks for $1 (could not write under $WT_META); the dashboard reads its screen" >&2
 }
+
+# A removed session's log and hooks file go with it; the hook never recreates the
+# log, and a reused session id starts on a new one.
+_wt_state_rm() {  # $1=sid
+  rm -f "$WT_META/$1.events.jsonl" "$WT_META/$1.hooks.json" "$WT_META/$1.hooks.json.tmp" 2>/dev/null
+}
