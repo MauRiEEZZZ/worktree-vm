@@ -34,13 +34,15 @@ function reduce(entries) {
     lastEventTs: null, waitingSince: null, launchTs: launch.ts, claudeVersion: launch.claude_version, events: 0,
   };
   const pending = new Map();             // "<agent> <tool>" -> open permission prompts
-  let before = null;                     // the state the first open prompt interrupted
+  let turn = 'starting';                 // the last state that was not a wait
+  let elicited = false;                  // an open elicitation has no prompt to count
 
   const set = (state, ts, reason = null) => {
     if (BUSY.has(state)) s.waitingSince = null;
     else if (BUSY.has(s.state)) s.waitingSince = ts;
     s.state = state;
     s.stateReason = reason;
+    if (!state.startsWith('waiting')) { turn = state; elicited = false; }
   };
   const keyOf = e => `${e.agent_id || ''} ${e.tool_name || ''}`;
   const waitingFor = () => [...pending.keys()].some(k => !QUESTION_TOOLS.has(k.split(' ')[1])) ? 'waiting: permission' : 'waiting: question';
@@ -68,7 +70,6 @@ function reduce(entries) {
         if (main) { pending.clear(); set('working', e.ts); }
         break;
       case 'PermissionRequest':
-        if (!pending.size) before = s.state;
         pending.set(keyOf(e), (pending.get(keyOf(e)) || 0) + 1);
         // a question asks permission too, right after its PreToolUse
         set(waitingFor(), e.ts);
@@ -77,9 +78,11 @@ function reduce(entries) {
         if (QUESTION_TOOLS.has(e.tool_name)) set('waiting: question', e.ts);
         break;
       case 'Elicitation':
+        elicited = true;
         set('waiting: question', e.ts);
         break;
       case 'ElicitationResult':
+        elicited = false;
         answered(e.ts);
         break;
       case 'PostToolUse':
@@ -99,7 +102,7 @@ function reduce(entries) {
           let had = false;
           for (const key of [...pending.keys()]) if (key.startsWith(`${e.agent_id} `)) { pending.delete(key); had = true; }
           // the turn is not the subagent's to end
-          if (had) set(pending.size ? waitingFor() : before, e.ts);
+          if (had) set(pending.size ? waitingFor() : elicited ? 'waiting: question' : turn, e.ts);
         } else if (e.event === 'Stop' || e.event === 'StopFailure') {
           pending.clear();
           set(e.event === 'Stop' ? 'finished' : 'failed', e.ts);
@@ -136,7 +139,9 @@ function load(file) {
   const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
   const hit = cache.get(file);
   if (hit && hit.stamp === stamp) return hit.result;
-  const result = reduce(parseLog(fs.readFileSync(file, 'utf8')).entries);
+  const { entries, skipped } = parseLog(fs.readFileSync(file, 'utf8'));
+  const state = reduce(entries);
+  const result = state && { ...state, skipped };
   cache.set(file, { stamp, result });
   return result;
 }

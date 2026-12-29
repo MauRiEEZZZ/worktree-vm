@@ -2,7 +2,7 @@
 // pane, and falls back to the pane where there are no events to read.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, chmodSync } from 'node:fs';
+import { writeFileSync, appendFileSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { sandbox, BUSY_PANE, IDLE_PANE } from './state-server.mjs';
 
@@ -95,6 +95,21 @@ test('a restarted dashboard and a session without tmux', async t => {
   box.running('a', false);                       // killed, no SessionEnd
   const s = await box.get('a');
   assert.deepEqual([s.status, s.state, s.working, s.waitingMs, s.stateSource], ['stopped', 'stopped', false, null, 'events']);
+});
+
+test('waitingMs counts from the event, not from a marker', async t => {
+  const box = sandbox();
+  t.after(() => box.cleanup());
+  box.session('a');
+  box.launch('a');
+  const hourAgo = Date.now() - 3_600_000;
+  appendFileSync(box.log('a'), `${JSON.stringify({ v: 1, ts: hourAgo, event: 'Stop', launch: 'L1', session_id: 's1' })}\n`);
+  const marker = join(box.meta, 'demo--a.idle_since');
+  writeFileSync(marker, String(Date.now()));
+  await box.start();
+  const s = await box.get('a');
+  assert.ok(s.waitingMs >= 3_600_000, `waitingMs ${s.waitingMs}`);
+  assert.equal(existsSync(marker), false, 'no stale stamp is left for a later fallback');
 });
 
 test('parking and hand-off stay above the state', async t => {

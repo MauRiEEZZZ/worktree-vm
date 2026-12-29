@@ -87,6 +87,44 @@ test('a subagent\'s prompt shows and clears, by result or by its end', () => {
   walk([...begin(), [ev('Stop'), 'finished'], [ask('Bash', A), 'waiting: permission'], [ev('SubagentStop', A), 'finished']]);
 });
 
+test('a subagent ending does not bring back an answered question', () => {
+  walk([...begin(), [ev('PreToolUse', { tool_name: 'AskUserQuestion' }), 'waiting: question'], [ask('AskUserQuestion'), 'waiting: question'],
+    [ask('Bash', A), 'waiting: permission'], [done('AskUserQuestion'), 'waiting: permission'], [ev('SubagentStop', A), 'working']]);
+  walk([...begin(), [ev('PreToolUse', { ...A, tool_name: 'AskUserQuestion' }), 'waiting: question'], [ask('AskUserQuestion', A), 'waiting: question'],
+    [ev('SubagentStop', A), 'working']]);
+  // an elicitation that is still open stays
+  walk([...begin(), [ev('Elicitation'), 'waiting: question'], [ask('Bash', A), 'waiting: permission'], [ev('SubagentStop', A), 'waiting: question'],
+    [ev('ElicitationResult'), 'working']]);
+});
+
+test('the events that end a wait leave nothing pending', () => {
+  // a prompt left behind would keep the next, unrelated prompt from clearing
+  const fresh = [[ask('Read'), 'waiting: permission'], [done('Read'), 'working']];
+  walk([...begin(), [ask(), 'waiting: permission'], [prompt(), 'working'], ...fresh]);
+  walk([...begin(), [ask(), 'waiting: permission'], [start('resume'), 'finished'], ...fresh]);
+  walk([...begin(), [ask(), 'waiting: permission'], [ev('Interrupt', { reason: 'stop' }), 'interrupted'], [done(), 'interrupted'],
+    [ask('Read'), 'waiting: permission'], [done('Read'), 'working']]);
+  walk([...begin(), [ask(), 'waiting: permission'], [ev('SessionEnd', { reason: 'other' }), 'ended'], [done(), 'ended'],
+    [ask('Read'), 'waiting: permission'], [done('Read'), 'working']]);
+});
+
+test('prompt, interrupt and session start are the main session\'s only', () => {
+  walk([...begin(), [ev('Stop'), 'finished'], [ev('UserPromptSubmit', A), 'finished']]);
+  walk([...begin(), [ev('Interrupt', { ...A, reason: 'stop' }), 'working'], [start('startup', A), 'working']]);
+});
+
+test('without a SessionStart the first main line names the session', () => {
+  const s = walk([[launch(), 'starting'], [prompt(), 'working'], [ev('Stop', { session_id: 'other' }), 'working']]);
+  assert.equal(s.sessionId, 's1');
+});
+
+test('lastEventTs is the last event that counted', () => {
+  const lines = [launch(), start(), prompt()];
+  const last = ev('Notification', { notification_type: 'idle_prompt' });
+  lines.push(last, ev('Stop', { session_id: 'other' }));
+  assert.equal(reduce(lines).lastEventTs, last.ts);
+});
+
 test('foreign sessions and late lines of an older launch are ignored', () => {
   walk([...begin(), [ev('Stop', { session_id: 'other' }), 'working']]);
   walk([...begin(), [ev('Stop'), 'finished'], [launch('L2'), 'starting'], [prompt(), 'starting']]);
@@ -145,6 +183,7 @@ test('which logs are a source', t => {
   for (const [version, want] of [['2.1.334', 'screen'], ['2.1.335', 'events'], ['2.2.0', 'events'], ['', 'screen'], ['10.0.0', 'events']]) {
     assert.equal(source(log([launch('L1', { claude_version: version }), start()])), want, `version ${version}`);
   }
+  assert.equal(readState(log([launch(), 'garbage', start()]), { agent: 'claude', now }).skipped, 1);
   // the file is read again when it grows
   const f = log([launch(), start()]);
   assert.equal(readState(f, { agent: 'claude', now }).state, 'finished');
