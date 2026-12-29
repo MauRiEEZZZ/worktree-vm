@@ -12,6 +12,8 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=parse-yaml.sh
 . "$SCRIPT_DIR/parse-yaml.sh"
+# shellcheck source=parse-review-origins.sh
+. "$SCRIPT_DIR/parse-review-origins.sh"
 
 WT_CONFIG_DIR="${WT_CONFIG_DIR:-$HOME/.config/wt}"
 CONFIG_FILE="${1:-${WT_CONFIG_FILE:-$WT_CONFIG_DIR/config.yaml}}"
@@ -56,33 +58,6 @@ if [ -f "$CONFIG_FILE" ]; then
       clone_paths.*)          CLONE_PATHS["${key#clone_paths.}"]="$(expand_home "$val")" ;;
       default_base_branch)    DEFAULT_BASE_BRANCH="$val" ;;
       github.review_owner)    REVIEW_OWNER="$val" ;;
-      github.\"review_origins\"*|github.\'review_origins\'*)
-        echo "generate-env: write the review_origins key without quotes" >&2; exit 1 ;;
-      github.review_origins)
-        # A one-line map ("{owner-a/x: deny}") is outside the supported YAML subset and the
-        # flattener hands it over as one unreadable value. Ignoring it would drop every deny in
-        # it and leave a broader allow in force, so it is an error, not a warning.
-        case "$val" in
-          ''|'{}'|'#'*) ;;
-          *) echo "generate-env: github.review_origins must be a block map (one 'owner: allow|deny' per line), not '${val}'" >&2; exit 1 ;;
-        esac ;;
-      github.review_origins.*)
-        # <origin>: allow|deny. The origin is the rest of the path, so a '/' or '.'
-        # in a repository name survives the flattening.
-        _o="${key#github.review_origins.}"
-        _o="${_o#[\"\']}"; _o="${_o%[\"\']}"      # the flattener keeps the quotes of a quoted key
-        # an origin that cannot be read as owner or owner/repo (a URL, a trailing slash) would be
-        # dropped by the dashboard, and with it its deny: refuse the config instead
-        if ! printf '%s' "$_o" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9._-]+)?$'; then
-          echo "generate-env: github.review_origins.${_o}: not an owner or owner/repo" >&2; exit 1
-        fi
-        _s="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
-        case "$_s" in
-          allow|deny) REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=${_s}" ;;
-          # unreadable = deny: dropping it would leave a broader allow covering what was meant to be excluded
-          *) REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=deny"
-             echo "generate-env: github.review_origins.${_o}: '${val}' is not allow or deny, treated as deny" >&2 ;;
-        esac ;;
       agents.review_model)    REVIEW_MODEL="$val" ;;
       github.review_model)    WATCHER_MODEL="$val" ;;
       github.review_codex_model) WATCHER_CODEX_MODEL="$val" ;;
@@ -109,72 +84,17 @@ if [ -f "$CONFIG_FILE" ]; then
       ports.[0-9]*)           FORWARD_PORTS="${FORWARD_PORTS:+$FORWARD_PORTS }$val" ;;
     esac
   done < <(wt_yaml_flatten "$CONFIG_FILE")
-  # An origin written with no value ("owner-a/y:") opens an empty map for the flattener and
-  # vanishes. It was meant as an entry, so it counts as a deny, like any value that is not
-  # allow or deny: dropping it would leave a broader allow covering it.
-  # The same pass refuses what the flattener would turn into something else: a list or a
-  # nested value under an origin ("owner-a/x: [deny]", "- owner-a/x: deny") comes out as a
-  # key like owner-a/x.0 that no rule matches, which drops its deny without a word.
-  # The indentation rule only applies when review_origins is written at all, so a config
-  # without it keeps working whatever its indentation (the flattener rounds odd indents).
-  _ro=0; grep -Eq '^[[:space:]]*["\047]?review_origins' "$CONFIG_FILE" && _ro=1
-  while IFS=$'\t' read -r _kind _o; do
+  # github.review_origins is read by its own strict parser, not by the flattener above (see
+  # parse-review-origins.sh for why): one grammar, and anything it does not recognise is an
+  # error, because a deny that is silently dropped is the one mistake an allow-list cannot afford.
+  _scan="$(wt_review_origins_scan "$CONFIG_FILE")"
+  while IFS=$'\t' read -r _kind _a _b; do
     case "$_kind" in
-      I) echo "generate-env: github: indent with 2 spaces per level (no tabs) when review_origins is used, not '${_o}'" >&2; exit 1 ;;
-      X) echo "generate-env: github.review_origins: unsupported line '${_o}': write one 'owner[/repo]: allow|deny' per line" >&2; exit 1 ;;
-      E) printf '%s' "$_o" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9._-]+)?$' \
-           || { echo "generate-env: github.review_origins.${_o}: not an owner or owner/repo" >&2; exit 1; }
-         REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_o}=deny"
-         echo "generate-env: github.review_origins.${_o} has no value, treated as deny" >&2 ;;
+      O) REVIEW_ORIGINS="${REVIEW_ORIGINS:+$REVIEW_ORIGINS,}${_a}=${_b}" ;;
+      W) echo "generate-env: ${_a}" >&2 ;;
+      E) echo "generate-env: ${_a}" >&2; exit 1 ;;
     esac
-  done < <(awk -v ro="$_ro" '
-    # Inside the block only blank lines, comments and exactly "    origin: value" are accepted;
-    # anything else is refused, because the flattener would read it as something no rule matches.
-    /^[^ \t#]/ { top = $0; sub(/[[:space:]]*:.*$/, "", top); inb = 0; next }       # a top-level key
-    # The flattener reads indentation as int(spaces / 2) levels, so 3 spaces or a tab quietly
-    # become something else. Inside github only 2-space steps are accepted.
-    ro && top == "github" && !/^[[:space:]]*(#.*)?$/ {
-      match($0, /^[ \t]*/)
-      if (substr($0, 1, RLENGTH) ~ /\t/ || RLENGTH % 2) { print "I\t" $0; next }
-    }
-    # review_origins without its colon, or with an inline value (a list), is not a block
-    top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*(#.*)?$/ { print "X\t" $0; next }
-    top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*\[/ { print "X\t" $0; next }
-    top == "github" && /^  ["\047]?review_origins["\047]?[[:space:]]*:[[:space:]]*(#.*)?$/ { inb = 1; next }
-    !inb { next }
-    /^[[:space:]]*(#.*)?$/ { next }
-    /^  - / { print "X\t" $0; next }                    # a list at the key own indent
-    /^    [^ \t]/ {
-      line = $0; sub(/^    /, "", line); i = index(line, ":")
-      if (!i || line ~ /^-/) { print "X\t" $0; next }
-      k = substr(line, 1, i - 1); v = substr(line, i + 1)
-      sub(/[[:space:]]#.*$/, "", v); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      gsub(/^["\047]|["\047]$/, "", k); gsub(/[[:space:]]+$/, "", k)
-      if (v == "") print "E\t" k
-      else if (v ~ /^[\[{]/) print "X\t" $0
-      next }
-    /^  [^ \t]/ || /^[^ \t]/ { inb = 0; next }          # a sibling key or a new top-level key: the block ended
-    { print "X\t" $0 }                                   # odd indentation, tabs, nested values
-  ' "$CONFIG_FILE")
-  # Catch-all for what the patterns above do not name (a quoted or inline `github`, 4-space
-  # indentation, review_origins at the top level, the typo review_origin): a config that talks
-  # about review origins and yields none is refused, or its denies vanish while review_owner
-  # keeps allowing the owner. An empty `{}` or an empty block is fine.
-  if [ -z "$REVIEW_ORIGINS" ]; then
-    # a mention is: a line with review_origin that is not a bare `review_origins:` header, or such a
-    # header with something indented under it (an empty header, or `{}`, is the documented default)
-    _mention="$(awk '
-      { line = $0; sub(/[ \t]#.*$/, "", line); if (line ~ /^[ \t]*(#|$)/) next
-        match(line, /^[ \t]*/); ind = RLENGTH
-        if (hdr && ind > hdrind) { print hdrline; hdr = 0 } else hdr = 0
-        if (line ~ /review_origin/) {
-          if (line ~ /^[ \t]*["\047]?review_origins["\047]?[ \t]*:[ \t]*(\{\})?[ \t]*$/) { if (line !~ /\{\}/) { hdr = 1; hdrind = ind; hdrline = line } }
-          else print line
-        } }' "$CONFIG_FILE" | head -n1)"
-    if [ -n "$_mention" ]; then
-      echo "generate-env: the config mentions review origins but none could be read from it ('$(printf '%s' "$_mention" | head -n1 | sed 's/^[[:space:]]*//')'): write them as github: / review_origins: / owner[/repo]: allow|deny, 2 spaces per level" >&2; exit 1
-    fi
-  fi
+  done <<< "$_scan"
 fi
 
 # NOTE on the model keys: there are deliberately THREE, with three different

@@ -10,7 +10,8 @@ S=1111111111111111111111111111111111111111
 t_dash_home "ry owner-a/y" "rx owner-a/x" "rb owner-b/z"
 t_gh_search '[
  {"number":2,"url":"https://github.com/owner-a/x/pull/2","title":"t2","repository":{"nameWithOwner":"owner-a/x"}},
- {"number":3,"url":"https://github.com/owner-b/z/pull/3","title":"t3","repository":{"nameWithOwner":"owner-b/z"}}]'
+ {"number":3,"url":"https://github.com/owner-b/z/pull/3","title":"t3","repository":{"nameWithOwner":"owner-b/z"}},
+ {"number":4,"url":"https://github.com/owner-c/q/pull/4","title":"t4","repository":{"nameWithOwner":"owner-c/q"}}]'
 t_gh_pr 2 feat/b "$S"; t_gh_pr 3 feat/c "$S"
 mkdir -p "$T_HOME/.config/wt"
 printf 'github:\n  review_origins:\n    owner-a: allow\n' > "$T_HOME/.config/wt/config.yaml"
@@ -41,6 +42,9 @@ RULES="$(cat "$T_TMP/body")"
 assert_contains "$RULES" '"origin":"owner-a/x","state":"deny","source":"toggle"' "the list says it is a toggle"
 assert_contains "$RULES" '"origin":"owner-a","state":"allow","source":"config"' "next to the config's entry"
 assert_contains "$RULES" '"origin":"owner-b/z"' "and offers the origin that asked and is not on the list"
+assert_contains "$RULES" '"lastPr":3,"title":"t3","lastSeen":' "with what it asked for"
+assert_contains "$RULES" '"origin":"owner-c/q","lastPr":4,"title":"t4","lastSeen":' "also one whose repository is not in the wt registry"
+assert_contains "$RULES" '"registered":false' "and says so: allowing it would start nothing, which the panel shows instead of a click that appears to do nothing"
 
 # ---- an origin just allowed is no longer offered as one that is not on the list ------------------------
 assert_eq "$(post "${JSON[@]}" -d '{"origin":"owner-b","state":"allow"}')" "200" "allowing the owner of the offered origin"

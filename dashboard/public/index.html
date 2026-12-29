@@ -378,6 +378,7 @@ function renderOrigins(){
         + `</div>`).join('');
       const unRows = un.map(u => { const owner = u.origin.split('/')[0];
         return `<div class="rrow"><span class="repo">${esc(u.origin)}</span><span class="muted" style="font-size:12px" title="${escAttr(u.title)}">#${esc(String(u.lastPr))} ${esc(u.title)}</span>`
+          + (u.registered === false ? `<span class="pill" title="the repository is not in the wt registry (github.repos), so allowing it starts nothing">not in the registry</span>` : '')
           + `<button data-ostate="allow" data-origin="${escAttr(owner)}">allow ${esc(owner)}</button>`
           + `<button data-ostate="allow" data-origin="${escAttr(u.origin)}">allow ${esc(u.origin)}</button></div>`; }).join('');
       body = (ruleRows || `<div class="rrow muted">No origin is allowed yet: nothing is followed.</div>`)

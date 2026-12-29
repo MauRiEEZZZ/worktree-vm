@@ -8,6 +8,7 @@ t_sandbox_home
 mkdir -p "$T_HOME/.config/wt"
 ENVF="$T_HOME/.config/wt/dashboard.env"
 gen() { printf '%s\n' "$1" > "$T_HOME/.config/wt/config.yaml"; bash "$T_REPO/lib/config/generate-env.sh" 2>&1 >/dev/null; }
+refused() { printf '%s\n' "$1" > "$T_HOME/.config/wt/config.yaml"; bash "$T_REPO/lib/config/generate-env.sh" >/dev/null 2>&1 && echo accepted || echo refused; }
 val() { sed -n "s/^$1=//p" "$ENVF" | tr -d '"'"'"; }
 
 WARN="$(gen 'github:
@@ -19,9 +20,9 @@ WARN="$(gen 'github:
     "owner-e/x": deny
     owner-f/y:
     Owner-D/my.repo: ALLOW')"
-assert_eq "$(val PR_REVIEW_ORIGINS)" "owner-a/x=deny,owner-b=allow,owner-c=deny,owner-e/x=deny,Owner-D/my.repo=allow,owner-f/y=deny" "origins travel in config order, repo names with / and . intact, values lower-cased, an unreadable or missing value as deny, quotes around a key dropped"
+assert_eq "$(val PR_REVIEW_ORIGINS)" "owner-a/x=deny,owner-b=allow,owner-c=deny,owner-e/x=deny,owner-f/y=deny,Owner-D/my.repo=allow" "origins travel in config order, repo names with / and . intact, values lower-cased, an unreadable or missing value as deny, quotes around a key dropped"
 assert_eq "$(val PR_REVIEW_OWNER)" "owner-a" "review_owner still arrives as it did, the server counts it as one allow entry"
-assert_contains "$WARN" "github.review_origins.owner-c: 'maybe' is not allow or deny, treated as deny" "a value that is not allow or deny is a deny, with a warning"
+assert_contains "$WARN" "github.review_origins.owner-c: [maybe] is not allow or deny, treated as deny" "a value that is not allow or deny is a deny, with a warning"
 assert_contains "$WARN" "github.review_origins.owner-f/y has no value, treated as deny" "so is an origin with no value at all"
 
 gen 'github:
@@ -45,11 +46,10 @@ OUT="$(gen 'github:
 assert_contains "$OUT" "not an owner or owner/repo" "an origin that cannot be read is refused: dropping it would drop its deny"
 for BAD in 'owner-a/x: [deny]' '- owner-a/x: deny' 'owner-a/x:
       - deny' '  owner-a/x: deny' 'owner-a/x deny' 'owner-a/x: ["x: deny"]'; do
-  OUT="$(gen "github:
+  assert_eq "$(refused "github:
   review_origins:
     owner-a: allow
-    $BAD" 2>&1)"
-  assert_contains "$OUT" "generate-env: github.review_origins" "a list, a nested value or a misindented entry under an origin is refused, not read as a rule that matches nothing: $BAD"
+    $BAD")" "refused" "a list, a nested value or a misindented entry under an origin is refused, not read as a rule that matches nothing: $BAD"
 done
 OUT="$(gen 'github:
   review_origins :
@@ -63,7 +63,7 @@ assert_contains "$OUT" "unsupported line" "a list at the key own indent is refus
 OUT="$(gen 'github:
   review_owner: owner-a
   review_origins: [owner-a/x]' 2>&1)"
-assert_contains "$OUT" "unsupported line" "so is an inline list, which came out as an origin called 0"
+assert_contains "$OUT" "block map" "so is an inline list, which came out as an origin called 0"
 OUT="$(gen 'github:
   "review_origins":
     owner-a/x: deny' 2>&1)"
@@ -91,14 +91,13 @@ gen 'github:
   review_origins:
     12345: allow' >/dev/null 2>&1
 assert_eq "$?" "0" "an owner that is all digits is a name like any other"
-gen 'hooks:
+assert_eq "$(refused 'hooks:
   review_origins:
     anything: [x]
 github:
   review_owner: owner-a
   review_origins:
-    owner-a/x: deny' >/dev/null 2>&1
-assert_eq "$?" "0" "a review_origins key under another top-level key is none of this check's business"
+    owner-a/x: deny')" "refused" "a review_origins key anywhere but under github is refused: one valid block must not hide a misplaced one"
 for FORM in 'github:
   review_owner: owner-a
   review_origin:
@@ -112,9 +111,26 @@ github:
     review_owner: owner-a
     review_origins:
         owner-a/x: deny'; do
-  OUT="$(gen "$FORM" 2>&1)"
-  assert_contains "$OUT" "generate-env:" "a config that talks about review origins and yields none is refused, not silently empty: $(printf '%s' "$FORM" | tr '\n' ' ' | cut -c1-60)"
+  assert_eq "$(refused "$FORM")" "refused" "a config that talks about review origins and yields none is refused, not silently empty: $(printf '%s' "$FORM" | tr '\n' ' ' | cut -c1-60)"
 done
+assert_eq "$(refused 'github:
+  review_owner: owner-a
+  review_origins:
+    https://github.com/owner-a/x: deny')" "refused" "a URL as an origin is refused (its key would be read as origin https)"
+assert_eq "$(refused 'github:
+  review_origins:
+    owner-b: allow
+review_origins:
+  owner-a/x: deny')" "refused" "a misplaced block is refused even when a valid one exists"
+assert_eq "$(refused 'github:
+  review_origins:
+    owner-b: allow
+  review-origins:
+    owner-a/x: deny')" "refused" "so is a hyphenated spelling next to a valid block"
+assert_eq "$(refused 'repos:
+  ro: owner-a/review_origins
+dashboard:
+  task_template: "respect review_origins"')" "accepted" "a value that merely mentions the word is not a key, and is nobody's business"
 gen 'github:
   review_owner: owner-a   # see review_origins
   review_origins:' >/dev/null 2>&1

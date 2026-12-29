@@ -651,7 +651,7 @@ async function pollReviewRequests() {
       const om = ORIGINS.matchOrigin(rulesNow, full);
       if (!om.allowed) {
         console.log(`[pr-review] skip ${ledgerKey} (origin ${full}: ${om.rule ? `denied by ${om.rule}` : 'not on the list'})`);
-        if (!om.rule) unlisted.set(full, { pr: pr.number, title: pr.title || '', at: Date.now() });
+        if (!om.rule) unlisted.set(full, { pr: pr.number, title: pr.title || '', at: Date.now(), registered: !!byFull[full] });
         continue;
       }
       const key = byFull[full];
@@ -714,7 +714,10 @@ async function pollReviewRequests() {
       // so it's one session with two AI opinions, consolidated, and it asks before anything
       // is posted.
       const name = round > 1 ? `review-${pr.number}-r${round}` : `review-${pr.number}`;
-      if (fs.existsSync(path.join(WT_TREES, key, name))) { seen[ledgerKey] = { sid: sidOf(key, name), headSha, round, at: Date.now() }; writeSeen(seen); continue; }
+      if (fs.existsSync(path.join(WT_TREES, key, name))) {
+        if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }   // before the ledger, like the other steps
+        seen[ledgerKey] = { sid: sidOf(key, name), headSha, round, at: Date.now() }; writeSeen(seen); continue;
+      }
       if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, name)} for ${ledgerKey} — "${pr.title}"${since ? ` (round ${round}, since ${since.slice(0, 8)})` : ''}`); continue; }
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
@@ -920,7 +923,7 @@ function reviewOriginsView() {
     rules: [...eff].map(([origin, v]) => ({ origin, state: v.state, source: v.source })).sort((a, b) => a.origin.localeCompare(b.origin)),
     // as of the last poll, but never an origin a rule has since been written for
     unlisted: [...UNLISTED].filter(([origin]) => ORIGINS.matchOrigin(eff, origin).rule === null)
-      .map(([origin, v]) => ({ origin, lastPr: v.pr, title: v.title, lastSeen: v.at })).sort((a, b) => a.origin.localeCompare(b.origin)),
+      .map(([origin, v]) => ({ origin, lastPr: v.pr, title: v.title, lastSeen: v.at, registered: v.registered })).sort((a, b) => a.origin.localeCompare(b.origin)),
   };
 }
 // state 'allow' | 'deny' sets the toggle, 'unset' removes it (the config's entry, if any, applies again).

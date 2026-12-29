@@ -59,4 +59,13 @@ t_dash_wait_poll
 t_dash_stop
 assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — nothing done" "a deny just before the session-exists step does nothing"
 assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and records nothing, so the round is not lost"
+
+# ---- (5) a leftover review-<n> directory: the step that records it as done checks the deny first ----
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt-new.calls" "$T_GH_CALLS"; mkdir -p "$T_HOME/wt/ra/review-1"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+deny_hook on-poll-view
+t_dash_wait_poll
+t_dash_stop
+assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — nothing done" "a deny just before an already-existing worktree is recorded does nothing"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and the ledger does not say the commit was handled"
 t_end
