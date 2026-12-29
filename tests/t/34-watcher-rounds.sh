@@ -190,4 +190,24 @@ assert_eq "$(ledger owed)" "" "and the round is no longer owed"
 assert_eq "$(ledger headSha)" "$A" "the head goes back to where the unread round started: A..B was never read"
 ttmux kill-session -t "=$SID" 2>/dev/null
 t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
+
+# ---- m) a first review that was never delivered, for a PR that never comes back: the ledger is not rewritten every poll ---
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt" "$T_HOME/wt-new.calls"; mkdir -p "$T_HOME/wt"; git -C "$T_HOME/repos/demo" worktree prune
+t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
+poll                                                  # round one starts, owed until its worktree exists (it never appears here)
+t_gh_search '[]'
+poll; poll                                            # the PR is gone from the search, twice
+M1="$(stat -c %Y.%y "$LEDGER")"; sleep 1.2; poll
+assert_eq "$(stat -c %Y.%y "$LEDGER")" "$M1" "an entry that did not change is not written again"
+assert_eq "$(ledger owed.round)" "1" "and the first review stays owed"
+t_gh_search '[{"number":42,"url":"https://github.test/pr/42","title":"t","repository":{"nameWithOwner":"example-org/demo-repo"}}]'
+
+# ---- n) a leftover acknowledgement about another PR (a session of that name was removed and re-created) does not occupy it -
+round_one
+ttmux new-session -d -s "$SID" "sleep 600"
+echo "example-org/demo-repo#99 has new commits since aaaaaaaa (head bbbbbbbb) — review round 2." > "$T_HOME/.wt-meta/$SID.round-ack"
+poll
+assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round" 2>/dev/null)" "demo-repo#42" "the stale acknowledgement did not keep the session occupied: it is told"
+assert_no_path "$T_HOME/.wt-meta/$SID.round-ack" "and the leftover is removed"
+ttmux kill-session -t "=$SID" 2>/dev/null
 t_end

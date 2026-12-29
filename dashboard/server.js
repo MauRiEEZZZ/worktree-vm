@@ -260,7 +260,10 @@ function sessionState(sid, running, pane) {
 }
 function sidOf(key, name) { return `${key}--${name}`; }
 // A part that starts with '-' would reach a wt-* helper as an option, whatever the quoting.
-function splitSid(sid) { const i = sid.indexOf('--'); if (i < 0) return null; const key = sid.slice(0, i), name = sid.slice(i + 2); return (!key || !name || key.startsWith('-') || name.startsWith('-')) ? null : { key, name }; }
+// A session id names files under ~/.wt-meta and tmux sessions: a request must not reach outside them (a ..%2F in a URL), so it is the
+// characters session names are made of, nothing else.
+const VALID_SID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+function splitSid(sid) { if (!VALID_SID.test(sid) || sid.includes('..')) return null; const i = sid.indexOf('--'); if (i < 0) return null; const key = sid.slice(0, i), name = sid.slice(i + 2); return (!key || !name || key.startsWith('-') || name.startsWith('-')) ? null : { key, name }; }
 
 // --- repo registry (single source of truth = `wt-repos`) -------------------
 // Cached, but invalidated when the config file's mtime changes — a config edit
@@ -886,7 +889,12 @@ async function pollReviewRequests() {
       // a recipient whose one note is about another PR is occupied: this round goes to someone else, or to a session of its own
       for (let oi = owners.length - 1; oi >= 0; oi--) {
         const nt = readRound(owners[oi].sid), ak = readRoundAck(owners[oi].sid);   // an acknowledgement not yet counted is as occupying as a note
-        if ((nt && !noteIsFor(nt, ledgerKey)) || (ak && !noteIsFor(ak, ledgerKey))) owners.splice(oi, 1);
+        const stale = (text, file) => {        // about a PR whose ledger entry is not waiting on this session: left over (a session of that name was removed and re-created)
+          const ok = (/^(\S+#\d+)/.exec(text) || [])[1], oe = ok && seen[ok];
+          if (oe && oe.owed && oe.owed.to === owners[oi].sid) return false;
+          try { fs.unlinkSync(file); } catch {} return true;
+        };
+        if ((nt && !noteIsFor(nt, ledgerKey) && !stale(nt, roundNoteFile(owners[oi].sid))) || (ak && !noteIsFor(ak, ledgerKey) && !stale(ak, path.join(WT_META, owners[oi].sid + '.round-ack')))) owners.splice(oi, 1);
       }
       const d = ROUNDS.decide({ prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, ...io });
       for (const e of d.events) console.log(`[pr-review] ${ledgerKey}: ${e}`);
@@ -1008,8 +1016,9 @@ async function pollReviewRequests() {
         const dd = ROUNDS.decide({ prev: e, cur: { headSha: e.headSha, requestedAt: null }, now: Date.now(), ledgerKey: k, number: Number(k.split('#')[1]), owners: [], absent: true, ...roundIO(k, rkey, live) });
         for (const ev of dd.events) console.log(`[pr-review] ${k}: ${ev}`);
         if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would settle ${k}`); continue; }
-        if (dd.entry) seen[k] = dd.entry; else delete seen[k];     // null: a first review never delivered, the PR is unseen again
-        if (!writeSeen(seen)) continue;
+        // (a first review that was never delivered stays owed, so the entry is never null here; one that is unchanged since the last
+        // poll is not written again, or a PR that never comes back would rewrite the ledger every poll)
+        if (JSON.stringify(dd.entry) !== JSON.stringify(e)) { seen[k] = dd.entry; if (!writeSeen(seen)) continue; }
         if (dd.dropNote && noteIsFor(readRound(dd.dropNote), k)) try { fs.unlinkSync(roundNoteFile(dd.dropNote)); } catch {}
         if (dd.consumedAck && noteIsFor(readRoundAck(dd.consumedAck), k)) try { fs.unlinkSync(path.join(WT_META, dd.consumedAck + '.round-ack')); } catch {}
       }
@@ -1350,6 +1359,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/round\/ack$/.test(p)) {
       // the session has read the watcher's note about a review round (the text the card showed is sent with the click)
       const sid = decodeURIComponent(p.split('/')[3]);
+      if (!splitSid(sid)) return send(res, 400, { error: 'invalid session id' });
       const r = ackRound(sid, ((await readBody(req)) || {}).note);
       return r.error ? send(res, r.code, { error: r.error }) : send(res, 200, { id: sid, round: null });
     }

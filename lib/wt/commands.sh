@@ -526,6 +526,8 @@ wt-model() {
 # Say what wt-rm drops with a session's markers. A pending hand-off is somebody's request (an outward step the session asked
 # for) and the watcher's note is a review round nobody has read yet (it stays owed in the dashboard's ledger and goes to a
 # new session): deleting either silently hides that it was ever there.
+# (A <sid>.round-ack is left in place: it is the proof that a round was read, and the watcher counts it at its next poll; one whose PR
+# is not waiting on that session any more is removed by the watcher when it finds it.)
 _wt_say_dropped_handoff() {
   local f
   f="$WT_META/$1.handoff"

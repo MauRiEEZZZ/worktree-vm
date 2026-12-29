@@ -74,6 +74,13 @@ test('a handed-over session says so through the API, and can be cleared', async 
     assert.equal(ack.status, 200, 'the note the card showed can be acknowledged');
     assert.equal(existsSync(note), false, 'and the note is really gone');
     assert.match(readFileSync(join(home, '.wt-meta', 'demo--feat-a.round-ack'), 'utf8'), /review round 2/, 'with the text that was read, for the watcher to compare');
+    // a session id is not a path: ..%2F reaches outside ~/.wt-meta, and is refused like /resume refuses it
+    const outside = join(home, 'x--y.round-ack');
+    for (const bad of ['..%2F..%2Fx--y', '..%2Fx--y', 'a%2Fb--c', '-x--y']) {
+      const r = await fetch(`http://127.0.0.1:${port}/api/sessions/${bad}/round/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'x' }) });
+      assert.equal(r.status, 400, `${bad} is an invalid session id`);
+    }
+    assert.equal(existsSync(outside), false, 'and nothing was written outside the meta directory');
     // a request from another origin cannot acknowledge it
     writeFileSync(note, 'again\n');
     const forged = await post({ note: 'again' }, { Origin: 'http://evil.example' });
