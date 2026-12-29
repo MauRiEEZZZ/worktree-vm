@@ -98,7 +98,8 @@ wt-new() {
   # Agent label: "wt/<repo>/<name>" — recognizable + grouped under the wt/ prefix (claude).
   local label="wt/$key/$name"
   [ "$agent" = claude ] && _wt_seed_perms "$dir" "$auto" "$denypost" "$readdirs"  # trust + settings.local so an --auto/--deny-post session launches unattended
-  local cmd; cmd="$(_wt_agent_cmd "$agent" "$label" new "$task" "$auto" "$denypost" "$model")"
+  local hooks=""; [ "$agent" = claude ] && hooks="$(_wt_state_prepare "$sid")"
+  local cmd; cmd="$(_wt_agent_cmd "$agent" "$label" new "$task" "$auto" "$denypost" "$model" "$hooks")"
   _wt_hook agent-launch "$sid" "$dir" "$agent" new
   tmux new-session -d -s "$sid" -c "$dir" "$cmd"
   _wt_apply_color "$sid" "$agent"   # give the session its (dashboard-matching) prompt-bar colour
@@ -161,8 +162,9 @@ wt-resume() {
     echo "would resume: $label ($agent${model:+, model $model}) in $dir${task:+   (task: $task)} [no-launch]"; return 0
   else
     [ "$agent" = claude ] && _wt_seed_perms "$dir" "$auto" "$denypost" "$readdirs"  # idempotent: re-assert trust + settings.local before relaunch
+    local hooks=""; [ "$agent" = claude ] && hooks="$(_wt_state_prepare "$sid")"
     _wt_hook agent-launch "$sid" "$dir" "$agent" resume
-    tmux new-session -d -s "$sid" -c "$dir" "$(_wt_agent_cmd "$agent" "$label" resume "$task" "$auto" "$denypost" "$model")"
+    tmux new-session -d -s "$sid" -c "$dir" "$(_wt_agent_cmd "$agent" "$label" resume "$task" "$auto" "$denypost" "$model" "$hooks")"
     _wt_apply_color "$sid" "$agent"   # re-apply the prompt-bar colour (it isn't persisted)
     echo "resumed: $label ($agent)  (tmux $sid)${task:+   (task: $task)}"
   fi

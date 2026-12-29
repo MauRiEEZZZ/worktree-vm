@@ -15,6 +15,7 @@ export WT_ROOT_DIR
 . "$WT_LIB_DIR/config.sh"
 . "$WT_LIB_DIR/hooks.sh"
 . "$WT_LIB_DIR/meta.sh"
+. "$WT_LIB_DIR/state.sh"
 . "$WT_LIB_DIR/color.sh"
 . "$WT_LIB_DIR/perms.sh"
 . "$WT_LIB_DIR/agent.sh"

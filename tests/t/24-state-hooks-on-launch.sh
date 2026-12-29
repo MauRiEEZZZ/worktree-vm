@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# A Claude session is started with the state hooks on its command line
+# (--settings), not from its worktree, and every launch writes its own `launch`
+# line. Real git and tmux (private socket), claude stubbed.
+. "$(dirname "$0")/../lib.sh"
+t_sandbox_home
+t_use_stubs gh claude
+export STUB_LOG="$T_TMP/stub.log"
+printf '#!/usr/bin/env bash\n[ -n "${STUB_LOG:-}" ] && printf "codex %%s\\n" "$*" >> "$STUB_LOG"\nexit 0\n' > "$T_STUBS/codex"
+chmod +x "$T_STUBS/codex"
+
+git init -q --bare "$T_TMP/up.git"
+git clone -q "$T_TMP/up.git" "$T_TMP/seed" 2>/dev/null
+( cd "$T_TMP/seed" && git config user.email t@t && git config user.name t \
+  && echo hi > README.md && git add README.md && git commit -qm init && git push -q origin HEAD:main )
+mkdir -p "$T_HOME/repos" "$T_HOME/.config/wt"
+git clone -q "$T_TMP/up.git" "$T_HOME/repos/demo" 2>/dev/null
+printf 'repos:\n  demo: example-org/demo-repo\n' > "$T_HOME/.config/wt/config.yaml"
+printf '{\n  "projects": {}\n}\n' > "$T_HOME/.claude.json"
+cp "$T_HOME/.claude.json" "$T_TMP/claude.json.before"
+
+run_wt() { bash -c ". '$T_REPO/lib/wt/wt.sh'; $1"; }
+last_launch() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$STUB_LOG" ] && break; sleep 0.2; done; tail -1 "$STUB_LOG" 2>/dev/null; }
+gone() { ttmux kill-session -t "=$1" 2>/dev/null; : > "$STUB_LOG"; }
+field() { node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse); console.log(l[Number(process.argv[2])][process.argv[3]])' "$@"; }
+META="$T_HOME/.wt-meta"
+
+# ---- an ordinary session ---------------------------------------------------------
+run_wt "wt-new demo plain 'first task'" >/dev/null 2>&1
+LAUNCH="$(last_launch)"
+assert_contains "$LAUNCH" "--settings $META/demo--plain.hooks.json" "the launch carries the hooks file"
+assert_contains "$LAUNCH" "first task" "and still the opening task"
+assert_no_path "$T_HOME/wt/demo/plain/.claude/settings.local.json" "no settings file in an ordinary worktree"
+assert_eq "$(cmp "$T_HOME/.claude.json" "$T_TMP/claude.json.before" && echo same)" same "folder trust is untouched"
+assert_eq "$(field "$META/demo--plain.events.jsonl" 0 event)" launch "the log starts with a launch line"
+assert_eq "$(field "$META/demo--plain.events.jsonl" 0 claude_version)" 2.1.358 "with Claude's version"
+
+# the command in the generated file, run as Claude would run it
+node -e 'const h=require(process.argv[1]).hooks.Stop[0].hooks[0]; require("child_process").spawnSync(h.command,h.args,{input:JSON.stringify({hook_event_name:"Stop",session_id:"s1"})})' "$META/demo--plain.hooks.json"
+assert_eq "$(field "$META/demo--plain.events.jsonl" 1 event)" Stop "the hooks file's command writes to this session's log"
+assert_eq "$(field "$META/demo--plain.events.jsonl" 1 launch)" "$(field "$META/demo--plain.events.jsonl" 0 launch)" "under this launch's id"
+gone demo--plain
+
+# ---- every launch is its own ------------------------------------------------------
+FIRST="$(field "$META/demo--plain.events.jsonl" 0 launch)"
+run_wt "wt-resume demo plain" >/dev/null 2>&1
+assert_contains "$(last_launch)" "--continue" "resumed"
+assert_contains "$(last_launch)" "--settings" "with the hooks"
+assert_eq "$(field "$META/demo--plain.events.jsonl" 2 event)" launch "a resume appends a launch line"
+assert_eq "$([ "$(field "$META/demo--plain.events.jsonl" 2 launch)" != "$FIRST" ] && echo new)" new "with another id"
+gone demo--plain
+
+# ---- an --auto session keeps its permissions file ----------------------------------
+run_wt "wt-new demo auto --auto" >/dev/null 2>&1; last_launch >/dev/null
+assert_eq "$(cat "$T_HOME/wt/demo/auto/.claude/settings.local.json")" \
+  '{"permissions":{"allow":["Bash","Read","Edit","Write","Glob","Grep","WebFetch"],"ask":["Bash(wt-push:*)","Bash(wt-pr-draft:*)"],"additionalDirectories":[]}}' \
+  "the permissions file is the one it was"
+gone demo--auto
+
+# ---- nothing is written without a launch; the first resume creates it -------------
+WT_NO_LAUNCH=1 run_wt "wt-new demo later" >/dev/null 2>&1
+assert_no_path "$META/demo--later.events.jsonl" "no log under WT_NO_LAUNCH"
+assert_no_path "$META/demo--later.hooks.json" "no hooks file either"
+run_wt "wt-resume demo later" >/dev/null 2>&1
+assert_contains "$(last_launch)" "--settings" "the first resume installs the hooks"
+assert_file "$META/demo--later.events.jsonl" "and creates the log"
+gone demo--later
+
+# ---- Codex is left alone -----------------------------------------------------------
+run_wt "wt-new demo cdx --agent codex" >/dev/null 2>&1
+assert_not_contains "$(last_launch)" "--settings" "no --settings for Codex"
+assert_no_path "$META/demo--cdx.events.jsonl" "no log"
+assert_no_path "$META/demo--cdx.hooks.json" "no hooks file"
+gone demo--cdx
+
+# ---- state never stops a launch ----------------------------------------------------
+mkdir -p "$META/demo--stuck.events.jsonl"
+OUT="$(run_wt "wt-new demo stuck" 2>&1)"
+assert_contains "$(last_launch)" "claude --name wt/demo/stuck" "the session still starts"
+assert_not_contains "$(last_launch)" "--settings" "without hooks"
+assert_contains "$OUT" "warning: no state hooks" "and says so"
+gone demo--stuck
+
+# a resume that cannot install the hooks must not leave the previous launch's log
+mkdir -p "$META/demo--plain.hooks.json.tmp"
+run_wt "wt-resume demo plain" >/dev/null 2>&1
+assert_not_contains "$(last_launch)" "--settings" "resumed without hooks"
+assert_no_path "$META/demo--plain.events.jsonl" "and without the old log"
+gone demo--plain
+t_end

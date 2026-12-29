@@ -2,5 +2,7 @@
 # claude stub: the launch path must be exercisable without starting a real agent.
 # Records the argv (so a test can assert what wt-* would have launched) and exits,
 # which just ends the tmux pane — the private test socket, never the operator's.
+# wt-* asks for the version before a launch; that is not a launch.
+if [ "${1:-}" = --version ]; then echo "${STUB_CLAUDE_VERSION:-2.1.358} (Claude Code)"; exit 0; fi
 [ -n "${STUB_LOG:-}" ] && printf 'claude %s\n' "$*" >> "$STUB_LOG"
 exit 0
