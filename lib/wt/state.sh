@@ -62,5 +62,6 @@ _wt_launch_lockfile() {  # $1=sid
   echo "$lock"
 }
 _wt_launch_wait() {  # $1=sid $2=lock file, open as fd 9
+  command -v flock >/dev/null 2>&1 || return 0   # no flock (util-linux): launch unlocked
   [ "$2" = /dev/null ] || flock -w 30 9 || echo "warning: $1: another launch holds the lock; going on" >&2
 }

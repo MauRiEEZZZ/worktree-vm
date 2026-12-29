@@ -139,6 +139,10 @@ assert_contains "$(last_launch)" "--continue" "resumed without the lock"
 gone demo--plain
 rmdir "$META/demo--plain.launchlock"
 
+# without flock there is no lock to wait for, and nothing to warn about
+LOCKLESS="$(run_wt 'command() { [ "${2:-}" = flock ] && return 1; builtin command "$@"; }; flock() { return 127; }; _wt_launch_wait demo--plain "$WT_META/x.lock" 2>&1; echo "rc=$?"')"
+assert_eq "$LOCKLESS" "rc=0" "a missing flock is skipped silently"
+
 # a resume that cannot install the hooks must not leave the previous launch's log
 mkdir -p "$META/demo--plain.hooks.json.tmp"
 run_wt "wt-resume demo plain" >/dev/null 2>&1
