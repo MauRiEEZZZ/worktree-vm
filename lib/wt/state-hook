@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+// state-hook <sid> <launch id> — Claude Code command hook: appends one line per
+// event to ~/.wt-meta/<sid>.events.jsonl, the source of a session's state
+// (docs/session-state.md). It runs synchronously inside the agent, so it must
+// never disturb it: nothing on stdout or stderr (plain stdout of SessionStart and
+// UserPromptSubmit hooks is added to the model's context), exit 0 whatever
+// happens. It never creates the log: the launcher does, so a late hook of a
+// removed session leaves nothing behind.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const MAX_BYTES = 4096;       // one line, newline included, stays below this
+// The only payload fields that are recorded. Prompts, tool inputs and responses,
+// messages and content are left out on purpose.
+const FIELDS = ['session_id', 'transcript_path', 'cwd', 'permission_mode', 'agent_id', 'agent_type',
+  'source', 'reason', 'notification_type', 'tool_name', 'tool_use_id', 'mcp_server_name',
+  'elicitation_id', 'action'];
+
+process.on('uncaughtException', () => process.exit(0));
+
+const [sid, launch] = process.argv.slice(2);
+
+function lineFor(payload) {
+  if (!payload || typeof payload !== 'object' || typeof payload.hook_event_name !== 'string') return null;
+  const rec = { v: 1, ts: Date.now(), sid, launch, event: payload.hook_event_name };
+  for (const f of FIELDS) if (typeof payload[f] === 'string') rec[f] = payload[f];
+  // `error` is an error type on StopFailure only; on PostToolUseFailure it holds
+  // command output, which must not be recorded.
+  if (rec.event === 'StopFailure' && typeof payload.error === 'string') rec.error = payload.error;
+  let line = JSON.stringify(rec) + '\n';
+  while (Buffer.byteLength(line) >= MAX_BYTES) {
+    // halve the longest value, by code points so no surrogate pair is split
+    const key = Object.keys(rec)
+      .filter(k => typeof rec[k] === 'string' && rec[k].length > 0)
+      .sort((a, b) => Buffer.byteLength(rec[b]) - Buffer.byteLength(rec[a]))[0];
+    if (!key) return null;
+    const chars = Array.from(rec[key]);
+    rec[key] = chars.slice(0, Math.floor(chars.length / 2)).join('');
+    line = JSON.stringify(rec) + '\n';
+  }
+  return line;
+}
+
+function append(raw) {
+  try {
+    if (!sid || !launch) return;
+    const line = lineFor(JSON.parse(raw));
+    if (!line) return;
+    const file = path.join(process.env.HOME || os.homedir(), '.wt-meta', `${sid}.events.jsonl`);
+    // O_APPEND without O_CREAT, and one write: every hook call is its own process.
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+    try { fs.writeSync(fd, line); } finally { fs.closeSync(fd); }
+  } catch {}
+}
+
+const chunks = [];
+const done = () => { append(Buffer.concat(chunks).toString('utf8')); process.exit(0); };
+process.stdin.on('data', c => chunks.push(c));
+process.stdin.on('end', done);
+process.stdin.on('error', () => process.exit(0));
+// An input that never ends must not hold the agent up.
+setTimeout(() => process.exit(0), 4000);

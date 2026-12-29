@@ -43,7 +43,7 @@ ttmux kill-session -t "=demo--feat-a" 2>/dev/null
 # ---- no task = exactly what it did before ---------------------------------------
 : > "$STUB_LOG"
 run_wt "wt-resume demo feat-a" >/dev/null 2>&1
-assert_eq "$(last_launch)" "claude --continue --remote-control wt/demo/feat-a" "without --task the launch is unchanged"
+assert_eq "$(last_launch)" "claude --continue --remote-control wt/demo/feat-a --settings $T_HOME/.wt-meta/demo--feat-a.hooks.json" "without --task the launch has no prompt"
 ttmux kill-session -t "=demo--feat-a" 2>/dev/null
 
 # ---- a running session cannot be handed a task; it must say so ------------------

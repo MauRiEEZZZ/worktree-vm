@@ -31,7 +31,11 @@ jobs:
           for f in $(git ls-files '*.sh') tests/stubs/*; do bash -n "$f"; done
 
       - name: node --check
-        run: node --check dashboard/server.js
+        run: |
+          set -e
+          node --check dashboard/server.js
+          node --check dashboard/session-state.js
+          node --check lib/wt/state-hook
 
       - name: shellcheck (error severity)
         run: |
