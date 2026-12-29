@@ -169,6 +169,15 @@ function readHandoff(sid) {
   try { return fs.readFileSync(path.join(WT_META, sid + '.handoff'), 'utf8').split('\n')[0].trim() || null; }
   catch { return null; }
 }
+// The watcher's note about a review round (<sid>.round): shown on the card, acknowledged with a click (the file is removed:
+// the watcher reads "the session exists and its note is gone" as delivered).
+function readRound(sid) {
+  try { return fs.readFileSync(path.join(WT_META, sid + '.round'), 'utf8').split('\n')[0].trim() || null; }
+  catch { return null; }
+}
+function clearRound(sid) {
+  try { fs.rmSync(path.join(WT_META, sid + '.round'), { force: true }); return true; } catch { return false; }
+}
 function clearHandoff(sid) {
   try { fs.rmSync(path.join(WT_META, sid + '.handoff'), { force: true }); return true; } catch { return false; }
 }
@@ -424,6 +433,7 @@ async function buildSessions() {
       // Handed over beats every derived state: the session has said, in words, that
       // it is blocked on a person. Parking still wins — that is an explicit "not now".
       handoff: parked ? null : readHandoff(s.sid),
+      round: readRound(s.sid),
       working: st.working, recap: running ? paneRecap(pane) : '',
       state: st.state, stateReason: st.stateReason, stateSource: st.stateSource, lastEventTs: st.lastEventTs,
       waitingMs: (st.waitingSince && !st.working) ? (Date.now() - st.waitingSince) : null,
@@ -1243,6 +1253,12 @@ const server = http.createServer(async (req, res) => {
       const sid = decodeURIComponent(p.split('/')[3]);
       if (!clearHandoff(sid)) return send(res, 500, { error: 'could not clear the handoff marker' });
       return send(res, 200, { id: sid, handoff: null });
+    }
+    if (req.method === 'DELETE' && /^\/api\/sessions\/[^/]+\/round$/.test(p)) {
+      // the session has read the watcher's note about a review round: acknowledge it (the note goes away)
+      const sid = decodeURIComponent(p.split('/')[3]);
+      if (!clearRound(sid)) return send(res, 500, { error: 'could not clear the round note' });
+      return send(res, 200, { id: sid, round: null });
     }
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/model$/.test(p)) {
       // change the session's model via wt-model: sets the marker and relaunches

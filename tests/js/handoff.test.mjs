@@ -57,6 +57,22 @@ test('a handed-over session says so through the API, and can be cleared', async 
 
     const after = await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json();
     assert.equal(after.find(x => x.name === 'feat-a').handoff, null, 'the session drops out of the handed-over group');
+
+    // the watcher's note about a review round is its OWN file: the session's hand-off came and went, the note is still there,
+    // and it is acknowledged on its own (the watcher reads "session exists, note gone" as delivered)
+    const note = join(home, '.wt-meta', 'demo--feat-a.round');
+    writeFileSync(note, 'example-org/demo-repo#42 has new commits since aaaaaaaa — review round 2.\n');
+    const withNote = (await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json()).find(x => x.name === 'feat-a');
+    assert.match(withNote.round, /review round 2/, 'the note reaches the dashboard');
+    assert.equal(withNote.handoff, null, 'and is not the hand-off marker');
+    const ack = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round`, { method: 'DELETE' });
+    assert.equal(ack.status, 200, 'it can be acknowledged');
+    assert.equal(existsSync(note), false, 'and the note is really gone');
+    // a request without the guard\'s headers cannot acknowledge it
+    writeFileSync(note, 'again\n');
+    const forged = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round`, { method: 'DELETE', headers: { Origin: 'http://evil.example' } });
+    assert.equal(forged.status, 403, 'a cross-origin request is refused');
+    assert.equal(existsSync(note), true, 'and the note is still there');
   } finally {
     child.kill();
     rmSync(home, { recursive: true, force: true });

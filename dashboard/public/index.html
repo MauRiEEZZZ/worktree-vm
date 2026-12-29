@@ -228,6 +228,7 @@ function card(s){
       </span>
     </div>
     ${s.handoff ? `<div class="handoff" title="the session is blocked on an outward step it may not do itself">🫱 ${esc(s.handoff)} <button data-handoffdone="${esc(s.id)}" style="font-size:11px;margin-left:6px" title="the outward step is done (or refused) — clear the flag">✓ done</button></div>` : ''}
+    ${s.round ? `<div class="handoff" title="the PR-review watcher owes this session a review round: read the note, then acknowledge it">🔁 ${esc(s.round)} <button data-rounddone="${esc(s.id)}" style="font-size:11px;margin-left:6px" title="the note is read: acknowledge it, the watcher counts the round as delivered">✓ read</button></div>` : ''}
     ${s.recap ? `<div class="recap ${attCls}" title="latest state of the session">${esc(s.recap)}</div>` : (s.task ? `<div class="task">${esc(s.task.split('\n')[0])}</div>` : '')}
     ${s.activity ? `<pre class="act">${esc(s.activity)}</pre>` : ''}
   </div>`;
@@ -307,6 +308,7 @@ async function load(){
     list.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => remove(b.getAttribute('data-rm')));
     list.querySelectorAll('[data-park]').forEach(b => b.onclick = () => setParked(b.getAttribute('data-park'), b.getAttribute('data-parked')!=='1', b));
     list.querySelectorAll('[data-handoffdone]').forEach(b => b.onclick = () => clearHandoff(b.getAttribute('data-handoffdone'), b));
+    list.querySelectorAll('[data-rounddone]').forEach(b => b.onclick = () => ackRound(b.getAttribute('data-rounddone'), b));
     list.querySelectorAll('[data-model]').forEach(sel => sel.onchange = () => setModel(sel.getAttribute('data-model'), sel.value, sel));
     list.querySelectorAll('[data-attach]').forEach(b => b.onclick = () => copyAttach(b.getAttribute('data-attach'), b));
     list.querySelectorAll('[data-resume]').forEach(b => b.onclick = () => resume(b.getAttribute('data-resume'), b));
@@ -468,6 +470,12 @@ async function clearHandoff(sid, btn){
   if(btn){ btn.disabled = true; }
   try { await fetch('/api/sessions/'+encodeURIComponent(sid)+'/handoff', {method:'DELETE'}); }
   catch { alert('clearing the handoff flag failed'); }
+  finally { if(btn) btn.disabled = false; load(); }
+}
+async function ackRound(sid, btn){
+  if(btn){ btn.disabled = true; }
+  try { await fetch('/api/sessions/'+encodeURIComponent(sid)+'/round', {method:'DELETE'}); }
+  catch { alert('acknowledging the review round failed'); }
   finally { if(btn) btn.disabled = false; load(); }
 }
 async function setParked(sid, parked, btn){

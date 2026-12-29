@@ -484,6 +484,18 @@ wt-model() {
   fi
 }
 
+# Say what wt-rm drops with a session's markers. A pending hand-off is somebody's request (an outward step the session asked
+# for) and the watcher's note is a review round nobody has read yet (it stays owed in the dashboard's ledger and goes to a
+# new session): deleting either silently hides that it was ever there.
+_wt_say_dropped_handoff() {
+  local f
+  f="$WT_META/$1.handoff"
+  [ -s "$f" ] && echo "wt-rm: dropping pending hand-off for $1: $(head -n1 "$f")" >&2
+  f="$WT_META/$1.round"
+  [ -s "$f" ] && echo "wt-rm: dropping unread review-round note for $1: $(head -n1 "$f")" >&2
+  return 0
+}
+
 # wt-rm <repo> <name> [-f] : kill the tmux session, remove the worktree + branch.
 #   Safe by default (refuses when unmerged/dirty); -f forces.
 wt-rm() {
@@ -499,14 +511,16 @@ wt-rm() {
     tmux kill-session -t "=$sid" 2>/dev/null || true
     tmux kill-session -t "=ide-$sid" 2>/dev/null || true
     git -C "$repo" worktree remove --force "$dir" && git -C "$repo" branch -D "$branch" 2>/dev/null
-    rm -f "$WT_META/$sid.agent" "$WT_META/$sid.flags" "$WT_META/$sid.model" "$WT_META/$sid.priority" "$WT_META/$sid.idle_since" "$WT_META/$sid.parked" "$WT_META/$sid.readdirs" "$WT_META/$sid.handoff"
+    _wt_say_dropped_handoff "$sid"
+    rm -f "$WT_META/$sid.agent" "$WT_META/$sid.flags" "$WT_META/$sid.model" "$WT_META/$sid.priority" "$WT_META/$sid.idle_since" "$WT_META/$sid.parked" "$WT_META/$sid.readdirs" "$WT_META/$sid.handoff" "$WT_META/$sid.round"
   else
     # safe: try to remove FIRST; only kill the sessions if the worktree is clean and removed
     git -C "$repo" worktree remove "$dir" || return 1
     tmux kill-session -t "=$sid" 2>/dev/null || true
     tmux kill-session -t "=ide-$sid" 2>/dev/null || true
     git -C "$repo" branch -d "$branch" 2>/dev/null
-    rm -f "$WT_META/$sid.agent" "$WT_META/$sid.flags" "$WT_META/$sid.model" "$WT_META/$sid.priority" "$WT_META/$sid.idle_since" "$WT_META/$sid.parked" "$WT_META/$sid.readdirs" "$WT_META/$sid.handoff"
+    _wt_say_dropped_handoff "$sid"
+    rm -f "$WT_META/$sid.agent" "$WT_META/$sid.flags" "$WT_META/$sid.model" "$WT_META/$sid.priority" "$WT_META/$sid.idle_since" "$WT_META/$sid.parked" "$WT_META/$sid.readdirs" "$WT_META/$sid.handoff" "$WT_META/$sid.round"
   fi
   _wt_state_rm "$sid"
   # TOMBSTONE the dashboard session metadata (if any) so a CLI delete is just as
