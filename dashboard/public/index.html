@@ -19,6 +19,7 @@
   .wrap { max-width:980px; margin:0 auto; padding:22px; }
   form.new { display:flex; flex-direction:column; gap:8px; margin-bottom:20px; }
   .actions { display:flex; gap:8px; align-items:center; }
+  .recover input { background:var(--card); border:1px solid var(--line); color:var(--fg); padding:7px 10px; border-radius:8px; font-size:13px; font-family:inherit; }
   textarea { width:100%; background:var(--card); border:1px solid var(--line); color:var(--fg); padding:9px 12px; border-radius:8px; font-size:14px; font-family:inherit; resize:vertical; min-height:64px; line-height:1.5; }
   select, button { background:var(--card); border:1px solid var(--line); color:var(--fg); padding:8px 12px; border-radius:8px; cursor:pointer; font-size:13px; }
   select:hover, button:hover { border-color:var(--blu); }
@@ -118,6 +119,7 @@
   </form>
   <div id="digest" class="digest" hidden></div>
   <div id="recover" class="recover" hidden></div>
+  <div id="origins" class="recover"></div>
   <div id="list"><div class="empty">Loading…</div></div>
 </div>
 <script>
@@ -335,6 +337,73 @@ function renderDigest(d){
   $('#digestRefresh').onclick = async (e) => { e.target.disabled=true; e.target.textContent='…'; try{ const r=await fetch('/api/digest',{method:'POST'}); renderDigest(await r.json()); }catch{} };
 }
 async function loadDigest(){ try{ const r=await fetch('/api/digest'); renderDigest(await r.json()); }catch{} }
+
+// --- review origins: which review requests the PR-review watcher turns into sessions ---
+// Same panel as "Restore" (no new pattern). An allow-list: an origin that is not listed
+// starts nothing, so the origins that asked and are not listed are offered with a click.
+// loadErr: the list could not be read; writeErr: the last click was refused. Kept apart so the
+// page's timer, which reloads the list, does not wipe a refusal before it is read.
+let originsOpen = false, ORIGINS = null, originsLoadErr = '', originsWriteErr = '';
+function escAttr(s){ return esc(s).replace(/"/g,'&quot;'); }
+async function originsCall(origin, state, fromField){
+  originsWriteErr = '';
+  try{
+    const r = await fetch('/api/review-origins', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({origin, state})});
+    const j = await r.json();
+    if(!r.ok || j.error) originsWriteErr = j.error || ('request failed ('+r.status+')');
+    else{ ORIGINS = j; originsLoadErr = ''; const f = fromField && $('#originAdd'); if(f) f.value = ''; }
+  }catch{ originsWriteErr = 'could not reach the dashboard'; }
+  renderOrigins();
+}
+function renderOrigins(){
+  const el = $('#origins'); if(!el) return;
+  const rules = (ORIGINS && ORIGINS.rules) || [], un = (ORIGINS && ORIGINS.unlisted) || [];
+  const allowed = rules.filter(r => r.state==='allow').length;
+  const head = `<div class="rrow head"><b>🔎 Review origins</b> ${ORIGINS ? `<span class="cnt" title="allowed origins">${allowed}</span>` : `<span class="err" title="${escAttr(originsLoadErr)}">could not load</span>`}`
+    + (un.length ? ` <span class="pill" title="origins that asked for your review and are not on the list">${un.length} not on the list</span>` : '')
+    + (ORIGINS && !ORIGINS.enabled ? ` <span class="pill" title="PR_REVIEW_WATCH=0 in the service environment">watcher off</span>` : '')
+    + (ORIGINS && ORIGINS.enabled && !ORIGINS.watching ? ` <span class="pill" title="no origin is allowed, so the watcher asks GitHub nothing">idle</span>` : '')
+    + (ORIGINS && ORIGINS.poll && ORIGINS.poll.error ? ` <span class="pill checks-failing" title="the list below may be out of date">${/^search hit its limit/.test(ORIGINS.poll.error) ? 'last poll incomplete' : 'last poll failed'}: ${esc(ORIGINS.poll.error)}</span>` : '')
+    + `<button id="originsToggle">${originsOpen?'hide':'show'}</button></div>`;
+  let body = '';
+  if(originsOpen){
+    if(!ORIGINS){
+      body = `<div class="rrow"><span class="err">${esc(originsLoadErr || 'could not load review origins')}</span></div>`;
+    }else{
+      const ruleRows = rules.map(r => `<div class="rrow"><span class="repo">${esc(r.origin)}</span>`
+        + `<span class="pill ${r.state==='allow'?'checks-passing':'checks-failing'}">${esc(r.state)}</span>`
+        + `<span class="pill" title="${r.source==='toggle'?'set in the dashboard':'from the config'}">${esc(r.source)}</span>`
+        + `<button data-ostate="${r.state==='allow'?'deny':'allow'}" data-origin="${escAttr(r.origin)}">${r.state==='allow'?'deny':'allow'}</button>`
+        + (r.source==='toggle' ? `<button data-ostate="unset" data-origin="${escAttr(r.origin)}" title="drop the dashboard's choice; the config's entry, if any, applies again">reset</button>` : '')
+        + `</div>`).join('');
+      const unRows = un.map(u => { const owner = u.origin.split('/')[0];
+        return `<div class="rrow"><span class="repo">${esc(u.origin)}</span><span class="muted" style="font-size:12px" title="${escAttr(u.title)}">#${esc(String(u.lastPr))} ${esc(u.title)}</span>`
+          + `<button data-ostate="allow" data-origin="${escAttr(owner)}">allow ${esc(owner)}</button>`
+          + `<button data-ostate="allow" data-origin="${escAttr(u.origin)}">allow ${esc(u.origin)}</button></div>`; }).join('');
+      body = (ruleRows || `<div class="rrow muted">No origin is allowed yet: nothing is followed.</div>`)
+        + (unRows ? `<div class="rrow head"><b>Asked for a review, not on the list</b></div>${unRows}` : '')
+        + `<div class="rrow"><input id="originAdd" placeholder="owner or owner/repo" size="28" autocomplete="off">`
+        + `<button data-oadd="allow">allow</button><button data-oadd="deny">deny</button>`
+        + `<span class="err">${esc(originsWriteErr)}</span></div>`;
+    }
+  }
+  // The panel refreshes on the page's timer; what is being typed must survive that.
+  const typed = $('#originAdd'), typedVal = typed ? typed.value : '', typedFocus = !!typed && document.activeElement === typed;
+  el.innerHTML = head + body;
+  const again = $('#originAdd'); if(again){ again.value = typedVal; if(typedFocus) again.focus(); }
+  $('#originsToggle').onclick = () => { originsOpen = !originsOpen; renderOrigins(); };
+  el.querySelectorAll('[data-ostate]').forEach(b => b.onclick = () => originsCall(b.getAttribute('data-origin'), b.getAttribute('data-ostate')));
+  el.querySelectorAll('[data-oadd]').forEach(b => b.onclick = () => originsCall(($('#originAdd').value||'').trim(), b.getAttribute('data-oadd'), true));
+}
+async function loadOrigins(){
+  try{
+    const r = await fetch('/api/review-origins'); const j = await r.json();
+    // an error is an error, not an empty list
+    if(!r.ok || j.error){ ORIGINS = null; originsLoadErr = j.error || ('request failed ('+r.status+')'); } else { ORIGINS = j; originsLoadErr = ''; }
+  }catch{ ORIGINS = null; originsLoadErr = 'could not load review origins'; }
+  renderOrigins();
+}
+
 let recoverOpen = false;
 function fmtAgo(ms){ if(!ms) return ''; const d=Math.floor((Date.now()-ms)/86400000); if(d>0) return d+'d ago'; const h=Math.floor((Date.now()-ms)/3600000); return h>0? h+'h ago':'recent'; }
 async function loadRecover(){
@@ -452,14 +521,14 @@ $('#prompt').addEventListener('keydown', (e) => { if((e.metaKey||e.ctrlKey) && e
 let timer = null;
 function applyRate(){
   const ms = Number($('#rate').value); localStorage.setItem('rate', String(ms));
-  if(timer) clearInterval(timer); timer = setInterval(() => { load(); loadRecover(); }, ms);
+  if(timer) clearInterval(timer); timer = setInterval(() => { load(); loadRecover(); loadOrigins(); }, ms);
 }
 $('#rate').onchange = applyRate;
 $('#refresh').onclick = load;
 
 (function init(){
   const savedRate = localStorage.getItem('rate'); if(savedRate) $('#rate').value = savedRate;
-  loadMeta().then(loadRepos); load(); applyRate(); loadDigest(); loadRecover();
+  loadMeta().then(loadRepos); load(); applyRate(); loadDigest(); loadRecover(); loadOrigins();
 })();
 </script>
 </body>
