@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,12 +65,18 @@ test('a handed-over session says so through the API, and can be cleared', async 
     const withNote = (await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json()).find(x => x.name === 'feat-a');
     assert.match(withNote.round, /review round 2/, 'the note reaches the dashboard');
     assert.equal(withNote.handoff, null, 'and is not the hand-off marker');
-    const ack = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round`, { method: 'DELETE' });
-    assert.equal(ack.status, 200, 'it can be acknowledged');
+    const post = (body, headers = {}) => fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round/ack`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const stale = await post({ note: 'a note the card showed before it was rewritten' });
+    assert.equal(stale.status, 409, 'an acknowledgement of another text than the one on disk is refused');
+    assert.equal(existsSync(note), true, 'and the note stays');
+    const ack = await post({ note: withNote.round });
+    assert.equal(ack.status, 200, 'the note the card showed can be acknowledged');
     assert.equal(existsSync(note), false, 'and the note is really gone');
+    assert.match(readFileSync(join(home, '.wt-meta', 'demo--feat-a.round-ack'), 'utf8'), /review round 2/, 'with the text that was read, for the watcher to compare');
     // a request from another origin cannot acknowledge it
     writeFileSync(note, 'again\n');
-    const forged = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(s.id)}/round`, { method: 'DELETE', headers: { Origin: 'http://evil.example' } });
+    const forged = await post({ note: 'again' }, { Origin: 'http://evil.example' });
     assert.equal(forged.status, 403, 'a cross-origin request is refused');
     assert.equal(existsSync(note), true, 'and the note is still there');
   } finally {

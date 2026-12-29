@@ -75,12 +75,31 @@ test('a note whose recipient is then removed (wt-rm took the file with it) is ro
   assert.equal(g.route.since, A, 'from where the lost round started');
 });
 
-test('a note that is gone while its session still exists was acknowledged: delivered', () => {
+test('a note the session acknowledged (the card said so, with the text it showed) is delivered', () => {
   const r = decide(base({ prev: seen(), owners: live }));
   const e = routed(r.entry, r.route, 1);
-  const a = decide(base({ prev: e, sessionState: () => 'live', noteExists: () => false }));
+  const a = decide(base({ prev: e, sessionState: () => 'live', noteExists: () => false, ackedText: () => r.route.text }));
   assert.equal(a.entry.owed, undefined);
   assert.equal(a.route, null);
+});
+
+test('a note that is merely gone (wt-rm, a stray rm) was not read: written again for a live recipient, a new session for the rest', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const g = decide(base({ prev: e, sessionState: () => 'live', noteExists: () => false, ackedText: () => null, owners: live }));
+  assert.ok(g.entry.owed, 'still owed');
+  assert.equal(g.route.kind, 'note');
+  assert.equal(g.route.sid, 'demo--review-42');
+});
+
+test('an acknowledgement of an OLD note does not clear the round that grew since (the card showed the text before the rewrite)', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const grown = decide(base({ prev: e, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, ackedText: () => null, owners: live }));
+  assert.equal(grown.entry.owed.dirty, true);
+  const stale = decide(base({ prev: grown.entry, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, ackedText: () => r.route.text, owners: live }));
+  assert.ok(stale.entry.owed, 'the old text was acknowledged; the newer commits were not');
+  assert.equal(stale.route.kind, 'note');
 });
 
 test('a recipient that stops (or is parked) after the hand-off: the note is dropped and the round routed again', () => {
@@ -191,7 +210,7 @@ test('a re-request that arrives while a round is owed is recorded, so the acknow
   const t1 = '2030-01-01T00:00:00Z';
   const grown = decide(base({ prev: e, cur: { headSha: B, requestedAt: t1 }, sessionState: () => 'live', noteExists: () => true, owners: live }));
   assert.equal(grown.entry.requestedAt, t1);
-  const acked = decide(base({ prev: grown.entry, cur: { headSha: B, requestedAt: t1 }, sessionState: () => 'live', noteExists: () => false }));
+  const acked = decide(base({ prev: routed(grown.entry, grown.route, 2), cur: { headSha: B, requestedAt: t1 }, sessionState: () => 'live', noteExists: () => false, ackedText: () => grown.route.text }));
   assert.equal(acked.entry.owed, undefined);
   const after = decide(base({ prev: acked.entry, cur: { headSha: B, requestedAt: t1 } }));
   assert.equal(after.route, null, 'the same request is not a new round');
@@ -203,4 +222,30 @@ test('a failed start keeps the round owed: the entry has the new head AND owed, 
   assert.ok(r.entry.owed);
   const next = decide(base({ prev: r.entry, cur: { headSha: B, requestedAt: null } }));
   assert.equal(next.route.kind, 'start', 'owed without a start recorded is routed again');
+});
+
+test('the poll that finds the worktree and also sees a newer push: the round starts from where the session started', () => {
+  const r = decide(base({ prev: seen() }));
+  const e = routed(r.entry, r.route, 1_000_000);                         // started at B
+  const grown = decide(base({ prev: e, now: 1_000_000 + 5000, cur: { headSha: C, requestedAt: null } }));
+  const D = 'd'.repeat(40);
+  const done = decide(base({ prev: grown.entry, now: 1_000_000 + 9000, cur: { headSha: D, requestedAt: null }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(done.entry.owed.since, B, 'B..D, not C..D');
+  assert.equal(done.entry.owed.moved, true);
+});
+
+test('the poll that finds the worktree and also sees a re-request on the same head: a round that reads the threads, from the started head', () => {
+  const r = decide(base({ prev: seen() }));
+  const e = routed(r.entry, r.route, 1_000_000);
+  const done = decide(base({ prev: e, now: 1_000_000 + 9000, cur: { headSha: B, requestedAt: '2030-01-01T00:00:00Z' }, worktreeExists: n => n === 'review-42-r2' }));
+  assert.equal(done.entry.owed.moved, false, 'no new commits: it is not told to diff');
+  assert.equal(done.entry.owed.since, B);
+});
+
+test('a round that moves to another live recipient clears the old one in the SAVED entry, so its note being dropped cannot read as an acknowledgement', () => {
+  const r = decide(base({ prev: seen(), owners: live }));
+  const e = routed(r.entry, r.route, 1);
+  const m = decide(base({ prev: e, cur: { headSha: C, requestedAt: null }, sessionState: () => 'live', noteExists: () => true, owners: [{ sid: 'demo--feat-y', state: 'live' }] }));
+  assert.equal(m.dropNote, 'demo--review-42');
+  assert.ok(!m.entry.owed.to, 'the saved entry no longer says it was told');
 });

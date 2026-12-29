@@ -63,8 +63,12 @@ poll
 assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round")" "review round 2" "the session's own hand-off came and went: the round note is still there"
 assert_eq "$(ledger owed.to)" "$SID" "and still owed"
 
-# ---- c) acknowledged: the note is gone and the session is still there -----------------------------------------------
+# ---- c) a note that is merely GONE was not read; one that was acknowledged (the card says so, with the text) was --------
 rm -f "$T_HOME/.wt-meta/$SID.round"
+poll
+assert_contains "$(cat "$T_HOME/.wt-meta/$SID.round" 2>/dev/null)" "review round 2" "a note removed without an acknowledgement is written again for the live session"
+assert_eq "$(ledger owed.to)" "$SID" "and the round is still owed"
+cp "$T_HOME/.wt-meta/$SID.round" "$T_HOME/.wt-meta/$SID.round-ack"; rm -f "$T_HOME/.wt-meta/$SID.round"   # what POST .../round/ack does
 poll
 assert_eq "$(ledger owed)" "" "an acknowledged round is delivered"
 assert_eq "$(t_wt_new_calls)" "" "and no session is started for it"
@@ -134,10 +138,23 @@ ttmux new-session -d -s "$SID" "sleep 600"
 poll
 t_gh_requests me "me@2099-01-01T00:00:00Z"
 poll                                           # the re-request arrives while round 2 is owed: it is recorded, round 2 grows
-rm -f "$T_HOME/.wt-meta/$SID.round"; rm -f "$T_HOME/wt-new.calls"
+cp "$T_HOME/.wt-meta/$SID.round" "$T_HOME/.wt-meta/$SID.round-ack"; rm -f "$T_HOME/.wt-meta/$SID.round"; rm -f "$T_HOME/wt-new.calls"
 poll                                           # acknowledged
 poll
 assert_eq "$(t_wt_new_calls)" "" "a re-request that arrived while a round was owed is not a second round once it is acknowledged"
 ttmux kill-session -t "=$SID" 2>/dev/null
 t_gh_requests me
+
+# ---- j) round one is recorded as OWED until its worktree exists: a wt-new that fails does not count as a review --------
+round_one
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt" "$T_HOME/wt-new.calls"; mkdir -p "$T_HOME/wt"
+git -C "$T_HOME/repos/demo" worktree prune
+poll
+assert_contains "$(t_wt_new_calls)" "demo review-42 " "a PR seen for the first time starts review-42"
+assert_eq "$(ledger sid)" "" "but the ledger does not say it was reviewed: wt-new has not made the worktree"
+assert_eq "$(ledger owed.start.name)" "review-42" "it says the review was started and is owed"
+mkdir -p "$T_HOME/wt/demo/review-42"
+poll
+assert_eq "$(ledger owed)" "" "the worktree is there: delivered"
+assert_eq "$(ledger sid)" "demo--review-42" "and now it is a review"
 t_end

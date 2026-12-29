@@ -175,8 +175,19 @@ function readRound(sid) {
   try { return fs.readFileSync(path.join(WT_META, sid + '.round'), 'utf8').split('\n')[0].trim() || null; }
   catch { return null; }
 }
-function clearRound(sid) {
-  try { fs.rmSync(path.join(WT_META, sid + '.round'), { force: true }); return true; } catch { return false; }
+// Acknowledging is a positive act about a specific note: the card sends the text it showed, and only if that is still the
+// note on disk is it recorded (<sid>.round-ack holds the text) and the note removed. A note that is merely gone (wt-rm, a stray
+// rm) or was rewritten since was not read.
+function readRoundAck(sid) {
+  try { return fs.readFileSync(path.join(WT_META, sid + '.round-ack'), 'utf8').split('\n')[0].trim() || null; }
+  catch { return null; }
+}
+function ackRound(sid, text) {
+  const cur = readRound(sid);
+  if (!cur || cur !== String(text || '').trim()) return { code: 409, error: 'that is not the note on the card any more: reload' };
+  try { fs.writeFileSync(path.join(WT_META, sid + '.round-ack'), cur + '\n'); fs.rmSync(path.join(WT_META, sid + '.round'), { force: true }); }
+  catch { return { code: 500, error: 'could not record the acknowledgement' }; }
+  return { code: 200 };
 }
 function clearHandoff(sid) {
   try { fs.rmSync(path.join(WT_META, sid + '.handoff'), { force: true }); return true; } catch { return false; }
@@ -854,11 +865,17 @@ async function pollReviewRequests() {
       }
       const d = ROUNDS.decide({
         prev, cur: { headSha, requestedAt }, now: Date.now(), ledgerKey, number: pr.number, owners, sessionState,
-        noteExists: sid => fs.existsSync(roundNoteFile(sid)),
+        noteExists: sid => fs.existsSync(roundNoteFile(sid)), ackedText: readRoundAck,
         worktreeExists: n => fs.existsSync(path.join(WT_TREES, key, n)),
         sidOfName: n => sidOf(key, n),
       });
       for (const e of d.events) console.log(`[pr-review] ${ledgerKey}: ${e}`);
+      // a dry run writes nothing: no ledger entry, no note, no session
+      if (PR_REVIEW_DRYRUN && !d.first) {
+        if (d.route && d.route.kind === 'note') console.log(`[pr-review] DRYRUN would tell ${d.route.sid} about round ${d.entry.owed.round} of ${ledgerKey}`);
+        else if (d.route) console.log(`[pr-review] DRYRUN would start ${sidOf(key, d.route.name)} for ${ledgerKey} (round ${d.route.round}${d.route.moved ? `, since ${String(d.route.since).slice(0, 8)}` : ', re-requested, no new commits'})`);
+        continue;
+      }
 
       // ---- a PR seen before: what is owed is written to the ledger FIRST, then it is delivered ----
       if (!d.first) {
@@ -875,7 +892,7 @@ async function pollReviewRequests() {
         if (!route) continue;
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not delivered`); continue; }
         if (route.kind === 'note') {
-          try { fs.mkdirSync(WT_META, { recursive: true }); fs.writeFileSync(roundNoteFile(route.sid), route.text + '\n'); }
+          try { fs.mkdirSync(WT_META, { recursive: true }); fs.writeFileSync(roundNoteFile(route.sid), route.text + '\n'); fs.rmSync(path.join(WT_META, route.sid + '.round-ack'), { force: true }); }
           catch (e) { console.error(`[pr-review] ${ledgerKey}: could not write the note for ${route.sid} (${(e && e.code) || e}) — it stays owed`); continue; }
           seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now()); writeSeen(seen);
           console.log(`[pr-review] ${ledgerKey}: round ${d.entry.owed.round} — ${route.sid} is told (its note waits to be acknowledged)`);
@@ -888,12 +905,16 @@ async function pollReviewRequests() {
         // wt-new reuses a leftover local feat/<name> branch as it is, whatever --from says
         const lb = await run('git', ['-C', clonePathFor(key), 'rev-parse', '--verify', '--quiet', `refs/heads/feat/${route.name}`]);
         if (!lb.err && lb.out.trim() !== fromRef) { startFailed++; console.error(`[pr-review] ${ledgerKey}: a local branch feat/${route.name} exists at ${lb.out.trim().slice(0, 8)}, not at the PR head ${fromRef.slice(0, 8)} — remove it; round stays owed`); continue; }
+        // The start is recorded BEFORE it is spawned: a crash or a failed ledger write after the spawn would otherwise leave the
+        // ledger without it, and the next poll would start another beside the one that is already being created.
+        seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now());
+        if (!writeSeen(seen)) { seen[ledgerKey] = d.entry; console.error(`[pr-review] ${ledgerKey}: could not write the ledger — not started`); continue; }
         const r = await createSession({ repo: key, agent: 'claude', name: route.name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', fromRef,
           prompt: reviewPrompt(pr, repos[key], route.fresh ? null : route.since, baseRef, !route.fresh && !route.moved, fromRef) },
           () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number, headRef });
-        if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
-        if (r && !r.error) { seen[ledgerKey] = ROUNDS.routed(d.entry, route, Date.now()); writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${route.round}); it stays owed until its worktree exists`); }
-        else { startFailed++; console.error(`[pr-review] create failed for ${ledgerKey} (round ${route.round} stays owed):`, r && r.error); }
+        if (r && r.denied) { seen[ledgerKey] = d.entry; writeSeen(seen); console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
+        if (r && !r.error) { console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${route.round}); it stays owed until its worktree exists`); }
+        else { seen[ledgerKey] = d.entry; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey} (round ${route.round} stays owed):`, r && r.error); }
         continue;
       }
 
@@ -930,11 +951,17 @@ async function pollReviewRequests() {
       if (PR_REVIEW_DRYRUN) { console.log(`[pr-review] DRYRUN would start ${sidOf(key, name)} for ${ledgerKey} — "${pr.title}"`); continue; }
       // (createSession asks again itself, right before it spawns; this earlier check only saves its lookups)
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
+      // Recorded BEFORE it is spawned, and as OWED until its worktree exists: a wt-new that fails (it runs detached, its output
+      // discarded) must not leave the PR counted as reviewed, and a crash after the spawn must not start a second one.
+      const owedFirst = { headSha, round: 1, at: Date.now(), ...rqField,
+        owed: { round: 1, since: null, moved: false, fresh: true, requestedAt: firstRq, start: { name, at: Date.now(), sha: headSha } } };
+      seen[ledgerKey] = owedFirst;
+      if (!writeSeen(seen)) { seen[ledgerKey] = prev0; console.error(`[pr-review] ${ledgerKey}: could not write the ledger — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
       const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], null, baseRef) }, () => stillAllowed(full), { url: pr.url, repo: pr.repository.nameWithOwner, kind: 'pr', number: pr.number, headRef });
-      if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
-      if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round: 1, at: Date.now(), ...rqField }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round 1)`); }
+      if (r && r.denied) { if (prev0) seen[ledgerKey] = prev0; else delete seen[ledgerKey]; writeSeen(seen); console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
+      if (r && !r.error) { console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round 1); it stays owed until its worktree exists`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at this commit" and the first
       // review would be lost until the author pushed again — a transient gh failure silently costing a review.
       else { seen[ledgerKey] = { ...(prev0 || {}), error: r && r.error, at: Date.now() }; writeSeen(seen); startFailed++; console.error(`[pr-review] create failed for ${ledgerKey}:`, r && r.error); }
@@ -964,7 +991,7 @@ async function runDigest() {
     // are "not my problem right now" states, so the digest must not keep
     // demanding attention for them — exactly the clutter parking exists to remove.
     const idle = sessions.filter(s => s.status === 'running' && !s.working
-      && !s.parked && !s.waitingReview && !s.handoff);
+      && !s.parked && !s.waitingReview && !s.handoff && !s.round);
     if (!idle.length) { lastDigest = { at: Date.now(), items: [], running: false }; return lastDigest; }
     const payload = idle.map(s => ({ sid: s.id, name: s.name, repo: s.repo, priority: s.priority, recap: s.recap, tail: (s.activity || '').split('\n').slice(-8).join('\n') }));
     const prompt = [
@@ -1272,11 +1299,11 @@ const server = http.createServer(async (req, res) => {
       if (!clearHandoff(sid)) return send(res, 500, { error: 'could not clear the handoff marker' });
       return send(res, 200, { id: sid, handoff: null });
     }
-    if (req.method === 'DELETE' && /^\/api\/sessions\/[^/]+\/round$/.test(p)) {
-      // the session has read the watcher's note about a review round: acknowledge it (the note goes away)
+    if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/round\/ack$/.test(p)) {
+      // the session has read the watcher's note about a review round (the text the card showed is sent with the click)
       const sid = decodeURIComponent(p.split('/')[3]);
-      if (!clearRound(sid)) return send(res, 500, { error: 'could not clear the round note' });
-      return send(res, 200, { id: sid, round: null });
+      const r = ackRound(sid, ((await readBody(req)) || {}).note);
+      return r.error ? send(res, r.code, { error: r.error }) : send(res, 200, { id: sid, round: null });
     }
     if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/model$/.test(p)) {
       // change the session's model via wt-model: sets the marker and relaunches
