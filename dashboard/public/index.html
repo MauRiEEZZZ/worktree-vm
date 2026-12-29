@@ -343,7 +343,7 @@ async function loadDigest(){ try{ const r=await fetch('/api/digest'); renderDige
 // starts nothing, so the origins that asked and are not listed are offered with a click.
 // loadErr: the list could not be read; writeErr: the last click was refused. Kept apart so the
 // page's timer, which reloads the list, does not wipe a refusal before it is read.
-let originsOpen = false, ORIGINS = null, originsLoadErr = '', originsWriteErr = '';
+let originsOpen = false, ORIGINS = null, originsLoadErr = '', originsWriteErr = '', originsTyped = '';
 function escAttr(s){ return esc(s).replace(/"/g,'&quot;'); }
 async function originsCall(origin, state, fromField){
   originsWriteErr = '';
@@ -351,7 +351,7 @@ async function originsCall(origin, state, fromField){
     const r = await fetch('/api/review-origins', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({origin, state})});
     const j = await r.json();
     if(!r.ok || j.error) originsWriteErr = j.error || ('request failed ('+r.status+')');
-    else{ ORIGINS = j; originsLoadErr = ''; const f = fromField && $('#originAdd'); if(f) f.value = ''; }
+    else{ ORIGINS = j; originsLoadErr = ''; originsTyped = ''; const f = fromField && $('#originAdd'); if(f) f.value = ''; }
   }catch{ originsWriteErr = 'could not reach the dashboard'; }
   renderOrigins();
 }
@@ -388,9 +388,10 @@ function renderOrigins(){
     }
   }
   // The panel refreshes on the page's timer; what is being typed must survive that.
-  const typed = $('#originAdd'), typedVal = typed ? typed.value : '', typedFocus = !!typed && document.activeElement === typed;
+  const typed = $('#originAdd'), typedFocus = !!typed && document.activeElement === typed;
+  if(typed) originsTyped = typed.value;   // kept in a variable: a failed refresh removes the field, the text must outlive that
   el.innerHTML = head + body;
-  const again = $('#originAdd'); if(again){ again.value = typedVal; if(typedFocus) again.focus(); }
+  const again = $('#originAdd'); if(again){ again.value = originsTyped; if(typedFocus) again.focus(); }
   $('#originsToggle').onclick = () => { originsOpen = !originsOpen; renderOrigins(); };
   el.querySelectorAll('[data-ostate]').forEach(b => b.onclick = () => originsCall(b.getAttribute('data-origin'), b.getAttribute('data-ostate')));
   el.querySelectorAll('[data-oadd]').forEach(b => b.onclick = () => originsCall(($('#originAdd').value||'').trim(), b.getAttribute('data-oadd'), true));

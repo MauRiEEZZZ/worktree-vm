@@ -31,4 +31,32 @@ t_dash_wait_poll
 t_dash_stop
 assert_eq "$(t_wt_new_calls)" "" "the poll that was already running starts nothing for the denied origin"
 assert_contains "$(cat "$T_DASH_LOG")" "skip owner-a/y#1 (origin owner-a/y: denied by owner-a=deny)" "and says why"
+
+# ---- (3)/(4) a deny that lands after the poll's origin check, inside the steps that follow ----
+# The hook is a script the gh stub runs at a given moment; it clicks "deny owner-a" the way the
+# browser does. The search takes two seconds, which is the time to start it after the server is up.
+deny_hook() {   # deny_hook <hook file name>
+  cat > "$T_GH_DIR/$1" <<HOOK
+#!/usr/bin/env bash
+curl -s -o /dev/null -X POST "http://127.0.0.1:$T_DASH_PORT/api/review-origins" -H 'Content-Type: application/json' -d '{"origin":"owner-a","state":"deny"}'
+HOOK
+}
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions" "$T_HOME/wt-new.calls" "$T_GH_CALLS"; echo 2 > "$T_GH_DIR/delay"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+deny_hook on-create-lookup          # fires in createSession's title and branch lookups
+t_dash_wait_poll
+t_dash_stop
+assert_eq "$(t_wt_new_calls)" "" "a deny clicked while the session was being prepared: nothing starts"
+assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — not started" "and the log says so"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and no ledger entry says the PR was handled: it is still owed once the origin is allowed again"
+rm -f "$T_GH_DIR/on-create-lookup"
+
+rm -rf "$T_HOME/.wt-meta" "$T_HOME/wt-new.calls" "$T_GH_CALLS"; mkdir -p "$T_HOME/.wt-meta" "$T_HOME/.wt-sessions"
+printf '{"repo":"ra","name":"mine","sourceRepo":"owner-a/y","sourceNumber":1,"createdAt":1}\n' > "$T_HOME/.wt-sessions/ra--mine.json"
+PR_REVIEW_ORIGINS="owner-a=allow" t_dash_start
+deny_hook on-poll-view              # fires between the origin check and the session-exists step
+t_dash_wait_poll
+t_dash_stop
+assert_contains "$(cat "$T_DASH_LOG")" "origin denied while the poll ran — nothing done" "a deny just before the session-exists step does nothing"
+assert_not_contains "$(cat "$T_HOME/.wt-meta/review-seen.json" 2>/dev/null)" "owner-a/y#1" "and records nothing, so the round is not lost"
 t_end

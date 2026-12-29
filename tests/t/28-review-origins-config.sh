@@ -95,8 +95,30 @@ gen 'hooks:
   review_origins:
     anything: [x]
 github:
-  review_owner: owner-a' >/dev/null 2>&1
+  review_owner: owner-a
+  review_origins:
+    owner-a/x: deny' >/dev/null 2>&1
 assert_eq "$?" "0" "a review_origins key under another top-level key is none of this check's business"
+for FORM in 'github:
+  review_owner: owner-a
+  review_origin:
+    owner-a/x: deny' '"github":
+  review_owner: owner-a
+  review_origins:
+    owner-a/x: deny' 'github: {review_owner: owner-a, review_origins: {owner-a/x: deny}}' 'review_origins:
+  owner-a/x: deny
+github:
+  review_owner: owner-a' 'github:
+    review_owner: owner-a
+    review_origins:
+        owner-a/x: deny'; do
+  OUT="$(gen "$FORM" 2>&1)"
+  assert_contains "$OUT" "generate-env:" "a config that talks about review origins and yields none is refused, not silently empty: $(printf '%s' "$FORM" | tr '\n' ' ' | cut -c1-60)"
+done
+gen 'github:
+  review_owner: owner-a   # see review_origins
+  review_origins:' >/dev/null 2>&1
+assert_eq "$?" "0" "a mention in a comment, or an empty block, is fine"
 gen 'github:
   review_origins:  # none yet
     owner-a: allow' >/dev/null 2>&1

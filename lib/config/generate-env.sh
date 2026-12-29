@@ -156,6 +156,25 @@ if [ -f "$CONFIG_FILE" ]; then
     /^  [^ \t]/ || /^[^ \t]/ { inb = 0; next }          # a sibling key or a new top-level key: the block ended
     { print "X\t" $0 }                                   # odd indentation, tabs, nested values
   ' "$CONFIG_FILE")
+  # Catch-all for what the patterns above do not name (a quoted or inline `github`, 4-space
+  # indentation, review_origins at the top level, the typo review_origin): a config that talks
+  # about review origins and yields none is refused, or its denies vanish while review_owner
+  # keeps allowing the owner. An empty `{}` or an empty block is fine.
+  if [ -z "$REVIEW_ORIGINS" ]; then
+    # a mention is: a line with review_origin that is not a bare `review_origins:` header, or such a
+    # header with something indented under it (an empty header, or `{}`, is the documented default)
+    _mention="$(awk '
+      { line = $0; sub(/[ \t]#.*$/, "", line); if (line ~ /^[ \t]*(#|$)/) next
+        match(line, /^[ \t]*/); ind = RLENGTH
+        if (hdr && ind > hdrind) { print hdrline; hdr = 0 } else hdr = 0
+        if (line ~ /review_origin/) {
+          if (line ~ /^[ \t]*["\047]?review_origins["\047]?[ \t]*:[ \t]*(\{\})?[ \t]*$/) { if (line !~ /\{\}/) { hdr = 1; hdrind = ind; hdrline = line } }
+          else print line
+        } }' "$CONFIG_FILE" | head -n1)"
+    if [ -n "$_mention" ]; then
+      echo "generate-env: the config mentions review origins but none could be read from it ('$(printf '%s' "$_mention" | head -n1 | sed 's/^[[:space:]]*//')'): write them as github: / review_origins: / owner[/repo]: allow|deny, 2 spaces per level" >&2; exit 1
+    fi
+  fi
 fi
 
 # NOTE on the model keys: there are deliberately THREE, with three different

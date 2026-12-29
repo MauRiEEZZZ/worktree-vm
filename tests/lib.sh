@@ -94,9 +94,10 @@ case "$1 $2" in
   "pr view")
     n="$3"
     case "$*" in
-      *baseRefName*|*headRefOid*) cat "$d/pr-$n.json" 2>/dev/null || echo '{}' ;;
-      *headRefName*)              sed -n 's/.*"headRefName":"\([^"]*\)".*/\1/p' "$d/pr-$n.json" 2>/dev/null ;;
-      *)                          echo 'A pull request title' ;;
+      # on-poll-view / on-create-lookup: a script a test can have run at that moment (to click a deny)
+      *baseRefName*|*headRefOid*) [ -f "$d/on-poll-view" ] && bash "$d/on-poll-view"; cat "$d/pr-$n.json" 2>/dev/null || echo '{}' ;;
+      *headRefName*)              [ -f "$d/on-create-lookup" ] && bash "$d/on-create-lookup"; sed -n 's/.*"headRefName":"\([^"]*\)".*/\1/p' "$d/pr-$n.json" 2>/dev/null ;;
+      *)                          [ -f "$d/on-create-lookup" ] && bash "$d/on-create-lookup"; echo 'A pull request title' ;;
     esac ;;
   "api graphql")
     if [ -f "$d/graphql.rc" ]; then echo 'graphql failed' >&2; exit "$(cat "$d/graphql.rc")"; fi

@@ -395,7 +395,9 @@ async function refTitle(ref) {
   const { out } = await gh([ref.kind === 'pr' ? 'pr' : 'issue', 'view', String(ref.number), '--repo', ref.repo, '--json', 'title', '-q', '.title']);
   return (out || '').trim();
 }
-async function createSession(body) {
+// `allowed`, if given, is asked once more right before the session is written and spawned, with
+// nothing awaited in between: the lookups above take seconds, and a deny clicked meanwhile wins.
+async function createSession(body, allowed) {
   const repos = await getRepos();
   const key = body.repo;                                  // REQUIRED — the work repo is explicit,
   if (!key || !repos[key]) return { error: 'pick a repo' }; // never inferred from the URL
@@ -446,6 +448,7 @@ async function createSession(body) {
   }
   const sid = sidOf(key, name);
   if (fs.existsSync(path.join(WT_TREES, key, name))) return { error: 'session already exists' };
+  if (allowed && !allowed()) return { error: 'origin denied while the session was being prepared', denied: true };
   writeMeta(sid, {
     repo: key, name, agent, auto, denyPost, priority: priority || 'p2', sourceUrl: ref ? ref.url : null, sourceRepo: ref ? ref.repo : null,
     sourceNumber: ref ? ref.number : null, sourceKind: ref ? ref.kind : null,
@@ -465,9 +468,6 @@ async function createSession(body) {
 }
 
 // --- PR-review watcher -----------------------------------------------------
-// Is this repository still allowed? Asked again just before the watcher acts (the calls in
-// between take seconds): a deny clicked meanwhile wins. An unreadable toggle file is "no".
-function stillAllowed(full) { const r = effectiveRules(); return r !== null && ORIGINS.matchOrigin(r, full).allowed; }
 // Periodically ask GitHub for open PRs where review is requested from the authenticated
 // user (all of them, then filtered by origin, see effectiveRules); for each PR in a known repo, auto-start a review
 // dev-session (on the PR's branch) with a "review + ask before posting" prompt.
@@ -488,6 +488,9 @@ function readToggles() {
   try { const o = JSON.parse(raw); return ORIGINS.validToggles(o) ? o : null; } catch { return null; }
 }
 function effectiveRules() { const t = readToggles(); return t === null ? null : ORIGINS.mergeToggles(CONFIG_RULES.rules, t); }
+// Is this repository still allowed? Asked again just before the watcher acts (the calls in
+// between take seconds): a deny clicked meanwhile wins. An unreadable toggle file is "no".
+function stillAllowed(full) { const r = effectiveRules(); return r !== null && ORIGINS.matchOrigin(r, full).allowed; }
 let POLL = { at: 0, error: null };   // how the last poll ended; the list shown in the dashboard is only as fresh as that
 let UNLISTED = new Map();   // origins that asked for a review in the last poll and match no rule: owner/repo -> { pr, title, at }
 function readSeen() { try { return JSON.parse(fs.readFileSync(REVIEW_SEEN, 'utf8')); } catch { return {}; } }
@@ -678,8 +681,9 @@ async function pollReviewRequests() {
       // skipped: session-exists` and nothing told the session holding it.
       const ownerSid = existing.get(ledgerKey);
       if (ownerSid) {
+        // checked BEFORE the ledger is written: a round that was only suppressed must still be owed
+        if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
         seen[ledgerKey] = { ...prev, skipped: 'session-exists', headSha, round, at: Date.now() }; writeSeen(seen);
-        if (since && !stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not handed over`); continue; }
         if (since) {
           handOff(ownerSid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
           console.log(`[pr-review] ${ledgerKey}: new commits since ${since.slice(0, 8)} — handed to ${ownerSid} (round ${round})`);
@@ -696,8 +700,8 @@ async function pollReviewRequests() {
       // one-shot bug stayed invisible for weeks; this one is on the dashboard.
       const holder = await worktreeForBranch(key, headRef);
       if (holder) {
-        seen[ledgerKey] = { ...prev, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
         if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — nothing done`); continue; }
+        seen[ledgerKey] = { ...prev, skipped: 'branch-checked-out', headSha, round, at: Date.now() }; writeSeen(seen);
         const hsid = since ? sidOfWorktree(holder) : null;
         if (hsid) handOff(hsid, `${ledgerKey} has new commits since ${since.slice(0, 8)} — review round ${round}. Re-read the review threads first (EXISTING REVIEWS in your opening prompt): others may have commented since.`);
         console.log(since
@@ -715,7 +719,8 @@ async function pollReviewRequests() {
       if (!stillAllowed(full)) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       // model: the watcher's own key; 'default' = explicitly the account default,
       // so an empty key never lets a watcher review inherit the dev default_model.
-      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) });
+      const r = await createSession({ repo: key, agent: 'claude', name, auto: true, denyPost: true, model: PR_REVIEW_MODEL || 'default', prompt: reviewPrompt(pr, repos[key], since, baseRef) }, () => stillAllowed(full));
+      if (r && r.denied) { console.log(`[pr-review] ${ledgerKey}: origin denied while the poll ran — not started`); continue; }
       if (r && !r.error) { seen[ledgerKey] = { sid: r.id, headSha, round, at: Date.now() }; writeSeen(seen); console.log(`[pr-review] started ${r.id} for ${ledgerKey} (round ${round})`); }
       // NOTE: no headSha on the error path. Recording it would mark the PR "handled at
       // this commit" and the round would be lost until the author pushed again — a
